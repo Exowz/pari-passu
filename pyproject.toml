@@ -50,3 +50,4 @@ pythonVersion = "3.12"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+markers = ["slow: plays a full game or searches for a late-game state"]
