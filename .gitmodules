@@ -1,0 +1,4 @@
+[submodule "vendor/openfront-rl"]
+	path = vendor/openfront-rl
+	url = https://github.com/josh-freeman/openfront-rl.git
+	shallow = true

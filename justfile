@@ -1,0 +1,39 @@
+# Pari Passu command contract.
+
+engine := "vendor/openfront-rl"
+
+# List recipes
+default:
+    @just --list
+
+# Install everything from lockfiles (idempotent)
+setup:
+    git submodule update --init --depth 1
+    cd {{engine}} && npm ci --ignore-scripts --no-audit --no-fund
+    uv sync --locked
+
+# Open the analysis notebooks
+dev:
+    uv run marimo edit notebooks
+
+# Format and apply safe lint fixes
+fix:
+    uv run ruff format
+    uv run ruff check --fix
+
+# Read-only checks: formatting, lint, types
+check:
+    uv run ruff format --check
+    uv run ruff check
+    uv run basedpyright
+
+# Unit and engine tests (local only)
+test:
+    uv run pytest
+
+# Time random-agent games: just smoke 16 1000 big_plains 11 4
+smoke envs="1" steps="1000" map="plains" tribes="8" nations="0":
+    uv run python scripts/smoke_test.py --envs {{envs}} --steps {{steps}} --map {{map}} --tribes {{tribes}} --nations {{nations}}
+
+# Everything CI runs
+ci: check test

@@ -1,0 +1,13 @@
+pre-commit:
+  commands:
+    gitleaks:
+      run: gitleaks git --staged --no-banner
+    ruff-format:
+      glob: "*.py"
+      run: uv run ruff format {staged_files}
+      stage_fixed: true
+
+pre-push:
+  commands:
+    check:
+      run: just check
