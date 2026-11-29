@@ -175,3 +175,33 @@ if __name__ == "__main__":
         finally:
             if process.poll() is None:
                 os.killpg(process.pid, signal.SIGKILL)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("encoder", ["deepsets", "glpe", "attention"])
+def test_set_encoder_trains_two_updates(encoder: str, tmp_path: Path) -> None:
+    config = load_config(
+        CONFIGS / "smoke.toml",
+        [f"model.encoder={encoder}", "model.width=match", "env.neighbor_order=shuffled"],
+    )
+    run = trainer.train(config, tmp_path)
+    metrics = pl.read_parquet(run / "metrics.parquet")
+    assert metrics["steps"].to_list() == [64, 128]
+    assert metrics["invalid_action_rate"].sum() == 0
+    for column in (
+        "policy_loss",
+        "value_loss",
+        "approx_kl",
+        "entropy_type",
+        "entropy_target",
+        "entropy_troops",
+    ):
+        assert metrics[column].is_finite().all()
+    checkpoint = torch.load(run / "checkpoint.pt", weights_only=True)
+    assert checkpoint["updates"] == 2
+    assert checkpoint["config"]["model"]["encoder"] == encoder
+    client = mlflow.MlflowClient(tracking_uri=f"sqlite:///{tmp_path / 'mlflow.db'}")
+    params = client.get_run(run.name).data.params
+    assert (
+        int(params["model_width"]) == checkpoint["policy"]["encoder.self_embedding.weight"].shape[0]
+    )

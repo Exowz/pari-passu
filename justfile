@@ -46,3 +46,7 @@ ci: check test
 [positional-arguments]
 train config="configs/baseline_mlp_sorted.toml" *args:
     shift; uv run python -m ofrl.train --config {{quote(config)}} "$@"
+
+# Compare the complete policies against the default MLP parameter budget
+params:
+    uv run python scripts/param_table.py

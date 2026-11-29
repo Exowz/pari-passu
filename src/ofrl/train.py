@@ -19,9 +19,9 @@ from numpy.typing import NDArray
 
 from ofrl.agents.actor_critic import Policy
 from ofrl.agents.normalize import ObservationNormalizer, RewardScaler
-from ofrl.agents.policy import CartPolePolicy, MLPEncoder, OpenFrontPolicy, parameter_count
+from ofrl.agents.policy import CartPolePolicy, OpenFrontPolicy, parameter_count
 from ofrl.agents.ppo import Collector, ppo_update, tensor_observation
-from ofrl.env.features import NEIGHBOR_FEATURES, NUM_ACTIONS, SELF_FEATURES
+from ofrl.env.features import NUM_ACTIONS
 from ofrl.env.openfront import make_vec_env
 from ofrl.train_config import TrainConfig, apply_overrides, load_config
 
@@ -34,10 +34,10 @@ def resolve_device(requested: str) -> torch.device:
 
 def make_policy(config: TrainConfig) -> Policy:
     if config.env == "cartpole":
-        return CartPolePolicy(4, 2, config.hidden_size)
-    slots = config.env.max_neighbors
-    encoder = MLPEncoder(SELF_FEATURES, NEIGHBOR_FEATURES, slots, config.hidden_size)
-    return OpenFrontPolicy(encoder, slots)
+        width = config.model.width
+        assert isinstance(width, int)
+        return CartPolePolicy(4, 2, width)
+    return OpenFrontPolicy.from_config(config.model, config.env.max_neighbors)
 
 
 def _cartpole() -> gym.Env:
@@ -230,6 +230,12 @@ def train(config: TrainConfig, root: Path, checkpoint: dict[str, Any] | None = N
                     "resolved_device": str(device),
                 }
             )
+        width = (
+            policy.encoder.hidden_size
+            if isinstance(policy, OpenFrontPolicy)
+            else config.model.width
+        )
+        mlflow.log_param("model_width", width)
 
         env = _make_env(config, steps)
         try:

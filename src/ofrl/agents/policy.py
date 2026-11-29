@@ -1,22 +1,24 @@
 """Actor-critic policies and the encoder contract for OpenFront."""
 
-from abc import ABC, abstractmethod
-from collections.abc import Iterable
+from functools import cache
 
 import torch
 from torch import Tensor, nn
 
 from ofrl.agents.actor_critic import Evaluation, Policy, TensorObs
 from ofrl.agents.distributions import MaskedCategorical
-from ofrl.env.features import LAND_ACTION, NUM_ACTIONS, SEA_ACTIONS, TROOP_FRACTIONS
-
-
-def _initialize(layers: Iterable[nn.Module]) -> None:
-    for module in layers:
-        if isinstance(module, nn.Linear):
-            nn.init.orthogonal_(module.weight, gain=2**0.5)
-            if module.bias is not None:
-                nn.init.zeros_(module.bias)
+from ofrl.agents.encoders import Encoder as Encoder
+from ofrl.agents.encoders import MLPEncoder as MLPEncoder
+from ofrl.agents.encoders import _initialize, make_encoder
+from ofrl.agents.model_config import ModelConfig
+from ofrl.env.features import (
+    LAND_ACTION,
+    NEIGHBOR_FEATURES,
+    NUM_ACTIONS,
+    SEA_ACTIONS,
+    SELF_FEATURES,
+    TROOP_FRACTIONS,
+)
 
 
 def _output(inputs: int, outputs: int, gain: float = 0.01) -> nn.Linear:
@@ -24,38 +26,6 @@ def _output(inputs: int, outputs: int, gain: float = 0.01) -> nn.Linear:
     nn.init.orthogonal_(layer.weight, gain=gain)
     nn.init.zeros_(layer.bias)
     return layer
-
-
-class Encoder(nn.Module, ABC):
-    """Both embeddings use `hidden_size` features. Padding follows neighbor_mask."""
-
-    hidden_size: int
-    has_neighbor_embeddings: bool
-
-    @abstractmethod
-    def forward(self, obs: TensorObs) -> tuple[Tensor, Tensor | None]:
-        """Return global (B, H) and optional neighbour (B, N, H) embeddings."""
-
-
-class MLPEncoder(Encoder):
-    has_neighbor_embeddings = False
-
-    def __init__(
-        self, self_features: int, neighbor_features: int, slots: int, hidden_size: int = 256
-    ) -> None:
-        super().__init__()
-        self.hidden_size = hidden_size
-        self.network = nn.Sequential(
-            nn.Linear(self_features + slots * neighbor_features, hidden_size),
-            nn.Tanh(),
-            nn.Linear(hidden_size, hidden_size),
-            nn.Tanh(),
-        )
-        _initialize(self.network)
-
-    def forward(self, obs: TensorObs) -> tuple[Tensor, None]:
-        neighbors = obs["neighbors"].masked_fill(~obs["neighbor_mask"].bool().unsqueeze(-1), 0)
-        return self.network(torch.cat((obs["self"], neighbors.flatten(1)), dim=-1)), None
 
 
 class SlotTargetHead(nn.Module):
@@ -101,6 +71,13 @@ class OpenFrontPolicy(Policy):
         target_type[[LAND_ACTION, *SEA_ACTIONS]] = True
         self.register_buffer("target_type", target_type, persistent=False)
         self.target_type: Tensor
+
+    @classmethod
+    def from_config(cls, model: ModelConfig, slots: int) -> "OpenFrontPolicy":
+        if model.width == "match":
+            width = match_width(model, reference_parameter_count(), slots=slots)
+            model = model.model_copy(update={"width": width})
+        return cls(make_encoder(model, SELF_FEATURES, NEIGHBOR_FEATURES, slots), slots)
 
     def _type(self, obs: TensorObs, embedding: Tensor) -> MaskedCategorical:
         return MaskedCategorical(self.type_head(embedding), obs["action_mask"])
@@ -217,3 +194,40 @@ class CartPolePolicy(Policy):
 
 def parameter_count(model: nn.Module) -> int:
     return sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad)
+
+
+@cache
+def reference_parameter_count() -> int:
+    """Parameter budget for the default MLP with the 16-neighbour fair view."""
+    with torch.device("meta"):
+        return parameter_count(OpenFrontPolicy.from_config(ModelConfig(), slots=16))
+
+
+def match_width(encoder: ModelConfig, target_params: int, *, slots: int = 16) -> int:
+    """Find the closest whole-policy size, breaking ties toward the smaller width."""
+    stride = encoder.heads if encoder.encoder == "attention" else 1
+
+    def count(units: int) -> int:
+        config = encoder.model_copy(update={"width": units * stride})
+        # Count actual parameters without allocating weights or consuming the training RNG.
+        with torch.device("meta"):
+            return parameter_count(OpenFrontPolicy.from_config(config, slots))
+
+    # Each architecture's count increases strictly with width.
+    low = high = 1
+    high_count = count(high)
+    if high_count >= target_params:
+        return stride
+    low_count = high_count
+    while high_count < target_params:
+        low, low_count = high, high_count
+        high *= 2
+        high_count = count(high)
+    while high - low > 1:
+        middle = (low + high) // 2
+        middle_count = count(middle)
+        if middle_count < target_params:
+            low, low_count = middle, middle_count
+        else:
+            high, high_count = middle, middle_count
+    return stride * (low if target_params - low_count <= high_count - target_params else high)
