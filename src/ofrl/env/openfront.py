@@ -1,0 +1,173 @@
+"""Gymnasium interface to one local OpenFront game per worker."""
+
+from collections import UserDict
+from collections.abc import Callable
+from functools import partial
+from typing import cast
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+from gymnasium.error import ResetNeeded
+from gymnasium.vector import AsyncVectorEnv, AutoresetMode
+from numpy.typing import NDArray
+
+from ofrl.env.bridge import Bridge, GameResponse, Observation, ResetConfig
+from ofrl.env.config import EnvConfig
+from ofrl.env.features import (
+    NEIGHBOR_FEATURES,
+    NUM_ACTIONS,
+    SELF_FEATURES,
+    TROOP_FRACTIONS,
+    FeatureState,
+    ObservationArrays,
+    build_observation,
+    decode_action,
+    order_neighbors,
+)
+
+_AGENT_INDEX = 0
+
+
+class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
+    """A single learner playing against the headless engine's built-in bots."""
+
+    def __init__(self, config: EnvConfig, env_index: int = 0) -> None:
+        self.config = config
+        self.env_index = env_index
+        self.action_space = spaces.MultiDiscrete(
+            [NUM_ACTIONS, config.max_neighbors, len(TROOP_FRACTIONS)]
+        )
+        n = config.max_neighbors
+        # 710 bounds log1p of any finite JavaScript number.
+        observation_space = spaces.Dict(
+            {
+                "self": spaces.Box(0, 710, shape=(SELF_FEATURES,), dtype=np.float32),
+                "neighbors": spaces.Box(-8, 710, shape=(n, NEIGHBOR_FEATURES), dtype=np.float32),
+                "neighbor_mask": spaces.MultiBinary(n),
+                "action_mask": spaces.MultiBinary(NUM_ACTIONS),
+                "land_target_mask": spaces.MultiBinary(n),
+                "sea_target_mask": spaces.MultiBinary(n),
+            }
+        )
+        # Gymnasium 1.4 types Dict as a dictionary of spaces rather than samples.
+        self.observation_space = cast(spaces.Space[ObservationArrays], observation_space)
+        # AsyncVectorEnv constructs a dummy env in the learner to inspect spaces.
+        self._bridge: Bridge | None = None
+        worker_seed = np.random.SeedSequence([config.seed, env_index])
+        self._base_seed = int(worker_seed.generate_state(1, dtype=np.uint64)[0])
+        self._game_number = 0
+        self._record_number = 0
+        self._raw_obs: Observation | None = None
+        self._neighbor_ids: tuple[str, ...] = ()
+        self._player_ranks: dict[str, float] = {}
+        self._order_rng: np.random.Generator | None = None
+
+    def reset(
+        self, *, seed: int | None = None, options: dict[str, object] | None = None
+    ) -> tuple[ObservationArrays, dict[str, object]]:
+        if seed is not None:
+            super().reset(seed=seed)
+            self._base_seed = seed
+            self._game_number = 0
+        elif self._game_number == 0:
+            super().reset(seed=self._base_seed)
+        else:
+            super().reset()
+        self._raw_obs = None
+        # Use an independent 32-bit engine seed for each game. Explicit Gym
+        # reseeding restarts the sequence, while replay filenames stay unique.
+        game_seed = np.random.SeedSequence(self._base_seed, spawn_key=(self._game_number,))
+        config = self.config
+        request: ResetConfig = {
+            "map": config.maps[self.np_random.integers(len(config.maps))],
+            "numAgents": 1,
+            "numNations": config.num_nations,
+            "numTribes": config.num_tribes,
+            "difficulty": config.difficulty,
+            "rewardWeights": config.reward_weights.bridge_weights(),
+            "seed": int(game_seed.generate_state(1)[0]),
+        }
+        if config.max_ticks is not None:
+            request["maxTicks"] = config.max_ticks
+        if config.record_dir is not None:
+            path = config.record_dir / f"env-{self.env_index}-game-{self._record_number}.jsonl"
+            request["recordPath"] = str(path)
+            self._record_number += 1
+
+        if self._bridge is None:
+            self._bridge = Bridge()
+        response = self._bridge.reset(request)
+        self._game_number += 1
+        # Keep map draws independent of how many times neighbours were permuted.
+        self._order_rng = np.random.default_rng(game_seed.spawn(1)[0])
+        if config.neighbor_order == "arbitrary":
+            self._player_ranks = {
+                player["id"]: self._order_rng.random()
+                for player in response["obs"][_AGENT_INDEX]["allPlayers"]
+            }
+        return self._observe(response)
+
+    def _observe(self, response: GameResponse) -> tuple[ObservationArrays, dict[str, object]]:
+        raw = response["obs"][_AGENT_INDEX]
+        config = self.config
+        assert self._order_rng is not None
+        indices = order_neighbors(
+            raw, config.max_neighbors, config.neighbor_order, self._order_rng, self._player_ranks
+        )
+        ids = tuple(raw["neighbors"][i]["id"] for i in indices)
+        self._neighbor_ids = ids
+        self._raw_obs = raw
+        return build_observation(
+            raw, FeatureState(config.max_neighbors, config.max_ticks, indices)
+        ), {
+            "neighbor_ids": ids,
+            "outcome": response["gameInfo"]["outcome"][_AGENT_INDEX],
+            "reward_components": UserDict(response["rewardComponents"][_AGENT_INDEX]),
+        }
+
+    def step(
+        self, action: NDArray[np.int64]
+    ) -> tuple[ObservationArrays, float, bool, bool, dict[str, object]]:
+        if self._bridge is None or self._raw_obs is None:
+            raise ResetNeeded("Call reset before stepping an OpenFront game")
+        flags: dict[str, bool] = {}
+        decoded = decode_action(
+            action,
+            self._neighbor_ids,
+            self._raw_obs,
+            max_neighbors=self.config.max_neighbors,
+            info=flags,
+        )
+        response = self._bridge.step([decoded], self.config.ticks_per_step)
+        obs, info = self._observe(response)
+        info.update(flags)
+        # Gym batches UserDict as one object, preserving nullable or mixed numeric fields.
+        info["last_action"] = UserDict(response["lastAction"][_AGENT_INDEX])
+        if "episodeStats" in response:
+            info["episode_stats"] = UserDict(response["episodeStats"][_AGENT_INDEX])
+        terminated = response["terminated"][_AGENT_INDEX]
+        truncated = response["truncated"][_AGENT_INDEX]
+        if terminated or truncated:
+            self._raw_obs = None
+        return obs, response["rewards"][_AGENT_INDEX], terminated, truncated, info
+
+    def close(self) -> None:
+        self._raw_obs = None
+        if self._bridge is not None:
+            self._bridge.close()
+            self._bridge = None
+
+
+def make_vec_env(config: EnvConfig, num_envs: int) -> AsyncVectorEnv:
+    """Worker i derives its base seed from SeedSequence([config.seed, i]).
+
+    Spawn workers so they do not inherit another worker's pipe. If a worker
+    exits abruptly, EOF on the bridge's stdin lets Node shut itself down.
+    """
+    env_fns: list[Callable[[], OpenFrontEnv]] = [
+        partial(OpenFrontEnv, config, i) for i in range(num_envs)
+    ]
+    return AsyncVectorEnv(
+        env_fns, context="spawn", shared_memory=True, autoreset_mode=AutoresetMode.SAME_STEP
+    )

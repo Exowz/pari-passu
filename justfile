@@ -35,5 +35,9 @@ test:
 smoke envs="1" steps="1000" map="plains" tribes="8" nations="0":
     uv run python scripts/smoke_test.py --envs {{envs}} --steps {{steps}} --map {{map}} --tribes {{tribes}} --nations {{nations}}
 
+# Time the vectorised Gymnasium environment with a masked random policy
+bench envs="16" steps="2000" map="big_plains" tribes="11" nations="4":
+    uv run python scripts/bench_env.py --envs {{envs}} --steps {{steps}} --map {{map}} --tribes {{tribes}} --nations {{nations}}
+
 # Everything CI runs
 ci: check test
