@@ -41,3 +41,8 @@ bench envs="16" steps="2000" map="big_plains" tribes="11" nations="4":
 
 # Everything CI runs
 ci: check test
+
+# Train a policy with optional dotted overrides
+[positional-arguments]
+train config="configs/baseline_mlp_sorted.toml" *args:
+    shift; uv run python -m ofrl.train --config {{quote(config)}} "$@"

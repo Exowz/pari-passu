@@ -186,6 +186,9 @@ class Bridge:
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=stderr,
+                    # Terminal SIGINT belongs to the learner. Closing stdin also
+                    # stops Node if its worker exits without calling close().
+                    start_new_session=True,
                     encoding="utf-8",
                     bufsize=1,
                 )

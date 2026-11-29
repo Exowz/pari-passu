@@ -1,5 +1,7 @@
 """Gymnasium interface to one local OpenFront game per worker."""
 
+import os
+import signal
 from collections import UserDict
 from collections.abc import Callable
 from functools import partial
@@ -159,7 +161,15 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
             self._bridge = None
 
 
-def make_vec_env(config: EnvConfig, num_envs: int) -> AsyncVectorEnv:
+def _make_worker_env(factory: Callable[[], OpenFrontEnv], learner_pid: int) -> OpenFrontEnv:
+    if os.getpid() != learner_pid:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    return factory()
+
+
+def make_vec_env(
+    config: EnvConfig, num_envs: int, *, learner_handles_sigint: bool = False
+) -> AsyncVectorEnv:
     """Worker i derives its base seed from SeedSequence([config.seed, i]).
 
     Spawn workers so they do not inherit another worker's pipe. If a worker
@@ -168,6 +178,9 @@ def make_vec_env(config: EnvConfig, num_envs: int) -> AsyncVectorEnv:
     env_fns: list[Callable[[], OpenFrontEnv]] = [
         partial(OpenFrontEnv, config, i) for i in range(num_envs)
     ]
+    if learner_handles_sigint:
+        # The trainer finishes and checkpoints its update before closing workers.
+        env_fns = [partial(_make_worker_env, factory, os.getpid()) for factory in env_fns]
     return AsyncVectorEnv(
         env_fns, context="spawn", shared_memory=True, autoreset_mode=AutoresetMode.SAME_STEP
     )

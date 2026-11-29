@@ -211,6 +211,22 @@ def test_vector_close_cleans_up_nodes(terminate: bool, monkeypatch: pytest.Monke
     assert _wait_until(lambda: not any(map(_process_exists, nodes)))
 
 
+def test_worker_sigkill_closes_bridge_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(openfront, "OpenFrontEnv", _PidOpenFrontEnv)
+    env = make_vec_env(PLAINS, 1)
+    try:
+        env.reset()
+        (node,) = env.get_attr("node_pid")
+        assert _process_exists(node)
+        (worker,) = env.processes
+        worker.kill()
+        worker.join(timeout=8)
+        assert worker.exitcode == -signal.SIGKILL
+        assert _wait_until(lambda: not _process_exists(node))
+    finally:
+        env.close(terminate=True)
+
+
 def test_interrupted_learner_cleans_up_nodes(tmp_path: Path) -> None:
     # Separate session so the test can interrupt just the learner while workers
     # and their Node children remain alive long enough to verify cleanup.
