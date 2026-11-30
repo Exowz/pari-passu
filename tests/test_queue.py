@@ -271,3 +271,18 @@ env.record_dir = "replays/{seed}"
     path.write_text(template.replace("{seed}", "{missing}"))
     with pytest.raises(ValueError, match="Unknown template field 'missing'"):
         load_plan(path, root)
+
+
+def test_world_plan_continues_each_phase_c_run() -> None:
+    root = CONFIGS.parent
+    jobs = load_plan(root / "plans/world_train.toml", root)
+    assert len(jobs) == 15
+    for job in jobs:
+        arm_seed = job.name.removeprefix("world_")
+        assert job.config.init_from == f"curriculum_{arm_seed}"
+        assert job.config.curriculum is None
+        assert job.config.engine_max_ticks == 15_000
+        env = job.config.stage_env(0)
+        assert env.maps == ["world"]
+        assert env.max_ticks is None
+        assert env.observation == ("fair" if "fair" in job.name else "human")
