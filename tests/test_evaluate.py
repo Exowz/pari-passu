@@ -222,3 +222,14 @@ def test_queue_plans_select_completed_runs_from_every_plan(tmp_path: Path) -> No
     assert selected("a.toml") == ["runa"]
     assert selected(["a.toml", "b.toml"]) == ["runa", "runb"]
     assert selected(None) == ["runa", "runb", "runc", "rund"]
+
+
+def test_phase_c_plan_loads() -> None:
+    plan = load_plan(ROOT / "plans/eval_phase_c.toml")
+    assert [condition.name for condition in plan.conditions] == [
+        "easy",
+        "medium",
+        "hard",
+        "impossible",
+    ]
+    assert plan.queue_plan == [Path("plans/phase_c_train.toml")]
