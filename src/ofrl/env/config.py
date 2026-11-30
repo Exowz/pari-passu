@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, StringConstraint
 
 from ofrl.env.bridge import RewardWeights
 
+type ObservationMode = Literal["fair", "human"]
 type NeighborOrder = Literal["sorted", "arbitrary", "shuffled"]
 type Difficulty = Literal["Easy", "Medium", "Hard", "Impossible"]
 
@@ -41,6 +42,7 @@ class EnvConfig(BaseModel):
     max_ticks: int | None = Field(default=None, gt=0)
     reward_weights: RewardConfig = Field(default_factory=RewardConfig)
     max_neighbors: int = Field(default=16, gt=0)
+    observation: ObservationMode = "fair"
     neighbor_order: NeighborOrder = "sorted"
     seed: int = Field(default=0, ge=0)
     record_dir: Path | None = None

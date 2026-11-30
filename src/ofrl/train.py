@@ -43,7 +43,9 @@ def make_policy(config: TrainConfig) -> Policy:
         width = config.model.width
         assert isinstance(width, int)
         return CartPolePolicy(4, 2, width)
-    return OpenFrontPolicy.from_config(config.model, config.env.max_neighbors)
+    return OpenFrontPolicy.from_config(
+        config.model, config.env.max_neighbors, config.env.observation
+    )
 
 
 def _cartpole() -> gym.Env:

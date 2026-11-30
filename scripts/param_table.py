@@ -23,19 +23,22 @@ VARIANTS = (
 
 def main() -> None:
     target = reference_parameter_count()
-    print("| Variant | Encoder | Width | Total parameters | Difference from target |")
-    print("| --- | --- | ---: | ---: | ---: |")
-    for name in VARIANTS:
-        config = load_config(CONFIGS / f"{name}.toml")
-        assert config.env != "cartpole"
-        with torch.device("meta"):
-            policy = OpenFrontPolicy.from_config(config.model, config.env.max_neighbors)
-        total = parameter_count(policy)
-        difference = (total - target) / target
-        print(
-            f"| {name} | {config.model.encoder} | {policy.encoder.hidden_size} | "
-            f"{total:,} | {difference:+.2%} |"
-        )
+    print("| Mode | Variant | Encoder | Width | Total parameters | Difference from target |")
+    print("| --- | --- | --- | ---: | ---: | ---: |")
+    for directory in (CONFIGS, CONFIGS / "human"):
+        for name in VARIANTS:
+            config = load_config(directory / f"{name}.toml")
+            assert config.env != "cartpole"
+            with torch.device("meta"):
+                policy = OpenFrontPolicy.from_config(
+                    config.model, config.env.max_neighbors, config.env.observation
+                )
+            total = parameter_count(policy)
+            difference = (total - target) / target
+            print(
+                f"| {config.env.observation} | {name} | {config.model.encoder} | "
+                f"{policy.encoder.hidden_size} | {total:,} | {difference:+.2%} |"
+            )
 
 
 if __name__ == "__main__":

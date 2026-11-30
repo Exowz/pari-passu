@@ -16,12 +16,12 @@ from ofrl.agents.policy import (
     parameter_count,
     reference_parameter_count,
 )
+from ofrl.env.config import ObservationMode
 from ofrl.env.features import (
     LAND_ACTION,
-    NEIGHBOR_FEATURES,
     NUM_ACTIONS,
     SEA_ACTIONS,
-    SELF_FEATURES,
+    feature_sizes,
 )
 from ofrl.train_config import TrainConfig, load_config
 
@@ -33,9 +33,7 @@ NEIGHBOR_KEYS = ("neighbors", "neighbor_mask", "land_target_mask", "sea_target_m
 @pytest.mark.parametrize("kind", ("mlp", *SET_ENCODERS))
 def test_encoder_linear_layers_use_orthogonal_initialization(kind: EncoderKind) -> None:
     torch.manual_seed(31)
-    encoder = make_encoder(
-        ModelConfig(encoder=kind, width=16), SELF_FEATURES, NEIGHBOR_FEATURES, 16
-    )
+    encoder = make_encoder(ModelConfig(encoder=kind, width=16), *feature_sizes("fair"), 16)
     layers = [
         (name, layer)
         for name, layer in encoder.named_modules()
@@ -54,13 +52,14 @@ def test_encoder_linear_layers_use_orthogonal_initialization(kind: EncoderKind) 
             )
 
 
-def _observation() -> TensorObs:
+def _observation(mode: ObservationMode = "fair") -> TensorObs:
+    self_features, neighbor_features = feature_sizes(mode)
     rng = torch.Generator().manual_seed(14)
     indices = torch.arange(16).expand(3, -1)
     real = indices < torch.tensor([[11], [7], [3]])
     return {
-        "self": torch.randn(3, SELF_FEATURES, generator=rng),
-        "neighbors": torch.randn(3, 16, NEIGHBOR_FEATURES, generator=rng),
+        "self": torch.randn(3, self_features, generator=rng),
+        "neighbors": torch.randn(3, 16, neighbor_features, generator=rng),
         "neighbor_mask": real,
         "action_mask": torch.ones(3, NUM_ACTIONS),
         "land_target_mask": real & (indices % 2 == 0),
@@ -73,12 +72,13 @@ def _permute(obs: TensorObs, order: Tensor) -> TensorObs:
 
 
 @pytest.mark.parametrize("kind", SET_ENCODERS)
-def test_set_encoder_equivariance_invariance_and_padding(kind: EncoderKind) -> None:
+@pytest.mark.parametrize("mode", ("fair", "human"))
+def test_set_encoder_equivariance_invariance_and_padding(
+    kind: EncoderKind, mode: ObservationMode
+) -> None:
     torch.manual_seed(10)
-    obs = _observation()
-    encoder = make_encoder(
-        ModelConfig(encoder=kind, width=16), SELF_FEATURES, NEIGHBOR_FEATURES, 16
-    )
+    obs = _observation(mode)
+    encoder = make_encoder(ModelConfig(encoder=kind, width=16), *feature_sizes(mode), 16)
 
     global_embedding, neighbors = encoder(obs)
     assert global_embedding.shape == (3, 16)
@@ -91,7 +91,7 @@ def test_set_encoder_equivariance_invariance_and_padding(kind: EncoderKind) -> N
     padded = {
         **obs,
         "neighbors": torch.cat(
-            (obs["neighbors"], torch.full((3, 48, NEIGHBOR_FEATURES), 999.0)), 1
+            (obs["neighbors"], torch.full((3, 48, feature_sizes(mode)[1]), 999.0)), 1
         ),
         "neighbor_mask": torch.cat((obs["neighbor_mask"], torch.zeros(3, 48, dtype=torch.bool)), 1),
     }
@@ -115,10 +115,15 @@ def test_set_encoder_equivariance_invariance_and_padding(kind: EncoderKind) -> N
 
 
 @pytest.mark.parametrize("kind", SET_ENCODERS)
-def test_pointer_probabilities_permute_for_land_and_sea_actions(kind: EncoderKind) -> None:
+@pytest.mark.parametrize("mode", ("fair", "human"))
+def test_pointer_probabilities_permute_for_land_and_sea_actions(
+    kind: EncoderKind, mode: ObservationMode
+) -> None:
     torch.manual_seed(22)
-    policy = OpenFrontPolicy.from_config(ModelConfig(encoder=kind, width=16), slots=16)
-    obs = _observation()
+    policy = OpenFrontPolicy.from_config(
+        ModelConfig(encoder=kind, width=16), slots=16, observation=mode
+    )
+    obs = _observation(mode)
     order = torch.randperm(16)
     shuffled = _permute(obs, order)
     for action in (LAND_ACTION, *SEA_ACTIONS):
@@ -137,7 +142,7 @@ def test_pointer_probabilities_permute_for_land_and_sea_actions(kind: EncoderKin
 def test_slot_mlp_embedding_changes_with_neighbor_order() -> None:
     torch.manual_seed(10)
     obs = _observation()
-    encoder = make_encoder(ModelConfig(width=16), SELF_FEATURES, NEIGHBOR_FEATURES, 16)
+    encoder = make_encoder(ModelConfig(width=16), *feature_sizes("fair"), 16)
     original, _ = encoder(obs)
     swapped, _ = encoder(_permute(obs, torch.tensor([1, 0, *range(2, 16)])))
     assert not torch.allclose(original, swapped, atol=1e-5, rtol=0)
@@ -227,3 +232,34 @@ def test_comparison_configs_share_settings_and_match_parameters() -> None:
                 full_policy = OpenFrontPolicy.from_config(full.model, full.env.max_neighbors)
             assert full_policy.encoder.hidden_size == width
             assert parameter_count(full_policy) == count
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "mlp_arbitrary",
+        "mlp_sorted",
+        "mlp_shuffled",
+        *SET_ENCODERS,
+        *(f"{kind}_full" for kind in SET_ENCODERS),
+    ),
+)
+def test_human_configs_only_change_observation_and_match_parameters(name: str) -> None:
+    fair = CONFIGS / f"{name}.toml"
+    human = CONFIGS / "human" / fair.name
+    assert human.read_text().replace('observation = "human"\n', "") == fair.read_text()
+    config = load_config(human)
+    assert config.env != "cartpole"
+    assert config.env.observation == "human"
+    assert config.model.width == "match"
+    target = reference_parameter_count()
+    assert target == 144_935
+    with torch.device("meta"):
+        policy = OpenFrontPolicy.from_config(config.model, config.env.max_neighbors, "human")
+    assert abs(parameter_count(policy) - target) / target <= 0.05
+    if name.startswith("mlp"):
+        assert policy.encoder.hidden_size < 256
+    if name.endswith("_full"):
+        with torch.device("meta"):
+            small = OpenFrontPolicy.from_config(config.model, 16, "human")
+        assert parameter_count(policy) == parameter_count(small)

@@ -5,6 +5,7 @@ The Parquet and CSV contain one row per checkpoint, condition and game:
 - checkpoint, checkpoint_sha256: repository-relative path and content identity.
 - run_name, variant, encoder: training run name, policy variant and architecture.
 - training_neighbor_order, training_seed, training_max_neighbors: training settings.
+- observation: checkpoint training observation mode (fair or human).
 - checkpoint_steps: cumulative environment steps at the saved update.
 - condition: evaluation condition name from the plan.
 - map, difficulty, num_nations, num_tribes: actual map and bot settings.
@@ -73,6 +74,7 @@ _SCHEMA = {
     "training_neighbor_order": pl.String,
     "training_seed": pl.Int64,
     "training_max_neighbors": pl.Int64,
+    "observation": pl.String,
     "checkpoint_steps": pl.Int64,
     "condition": pl.String,
     "map": pl.String,
@@ -321,6 +323,11 @@ def _evaluate(
     plan: EvaluationPlan, root: Path, parquet: Path, interrupted: list[bool]
 ) -> pl.DataFrame:
     frame = pl.read_parquet(parquet) if parquet.exists() else pl.DataFrame(schema=_SCHEMA)
+    if "observation" not in frame.columns:
+        # Existing results predate human view. Preserve column order for vstack.
+        frame = frame.with_columns(pl.lit("fair").alias("observation")).select(_SCHEMA.keys())
+    else:
+        frame = frame.with_columns(pl.col("observation").fill_null("fair"))
     settings = plan.model_dump(
         mode="json", exclude={"checkpoints", "queue_plan", "csv", "num_envs"}
     )
@@ -365,6 +372,8 @@ def _evaluate(
             if not indices:
                 continue
             env = _evaluation_env(config, checkpoint.get("stage", 0), condition)
+            if env.observation != config.env.observation:
+                raise ValueError(f"{condition.name} changes the checkpoint's observation mode")
             engine_max_ticks = env.max_ticks if env.max_ticks is not None else plan.max_ticks
             if encoder == "mlp" and env.max_neighbors != config.env.max_neighbors:
                 raise ValueError(f"{condition.name} changes the MLP's fixed max_neighbors")
@@ -377,6 +386,7 @@ def _evaluate(
                 "training_neighbor_order": order,
                 "training_seed": config.seed,
                 "training_max_neighbors": config.env.max_neighbors,
+                "observation": config.env.observation,
                 "checkpoint_steps": checkpoint["steps"],
                 "condition": condition.name,
                 "difficulty": env.difficulty,

@@ -36,6 +36,11 @@ class RewardWeights(TypedDict, total=False):
     territory: float
 
 
+class TestNukeConfig(TypedDict):
+    nation: int
+    type: Literal["atomBomb", "hydrogenBomb", "mirv"]
+
+
 class ResetConfig(TypedDict, total=False):
     map: str
     numAgents: int
@@ -48,6 +53,7 @@ class ResetConfig(TypedDict, total=False):
     seed: int
     recordPath: str
     recordEveryTicks: int
+    testNuke: TestNukeConfig
 
 
 class Action(TypedDict):
@@ -67,12 +73,38 @@ class PlayerObservation(TypedDict):
     alive: bool
 
 
+class UnitLevels(TypedDict):
+    city: int
+    factory: int
+    port: int
+    missileSilo: int
+    samLauncher: int
+    warship: int
+    defensePost: int
+
+
+class NukeThreat(TypedDict):
+    count: int
+    ticksToImpact: int | None
+
+
+class IncomingNukes(TypedDict):
+    atomBomb: NukeThreat
+    hydrogenBomb: NukeThreat
+    mirv: NukeThreat
+
+
 class Neighbor(PlayerObservation):
     relation: float
     isLandNeighbor: bool
     distance: float
     kind: PlayerKind
     borderLength: int
+    gold: int
+    maxTroops: float
+    attackingTroops: float
+    isAllied: bool
+    unitLevels: UnitLevels
 
 
 class PlayerSummary(PlayerObservation):
@@ -98,6 +130,9 @@ class Observation(TypedDict):
     myTiles: int
     myTroops: float
     myGold: int
+    maxTroops: float
+    attackingTroops: float
+    incomingNukes: IncomingNukes
     mapWidth: int
     mapHeight: int
     neighbors: list[Neighbor]
@@ -174,14 +209,17 @@ class StepResponse(GameResponse):
 class Bridge:
     """One local engine process, with one game active at a time."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, _test_nuke: bool = False) -> None:
         # A file lets stderr grow without filling a pipe and blocking the child.
         self._logs = tempfile.TemporaryDirectory(prefix="ofrl-")
         self._stderr = Path(self._logs.name) / "stderr.log"
+        command = ["node", "--no-deprecation", "--import", "tsx", "../../engine/env_server.ts"]
+        if _test_nuke:
+            command.append("--test-nuke")
         try:
             with self._stderr.open("wb") as stderr:
                 self._process = subprocess.Popen(
-                    ["node", "--no-deprecation", "--import", "tsx", "../../engine/env_server.ts"],
+                    command,
                     cwd=HARNESS,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,

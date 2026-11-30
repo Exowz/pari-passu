@@ -158,7 +158,8 @@ if __name__ == "__main__":
             return (tmp_path / "stepping").exists() or process.poll() is not None
 
         try:
-            assert _wait_until(started, timeout=20)
+            # Cold imports and two workers can exceed 20 seconds under shared CPU load.
+            assert _wait_until(started, timeout=60)
             assert process.poll() is None, process.communicate()[0]
             pids: list[int] = json.loads((tmp_path / "pids.json").read_text())
             assert len(pids) == 4 and all(map(_process_exists, pids))

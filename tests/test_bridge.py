@@ -3,18 +3,24 @@
 import json
 import random
 from collections import Counter
+from math import log1p
 from pathlib import Path
+from typing import Literal
 
+import numpy as np
 import pytest
+from numpy.typing import NDArray
 
 from ofrl.env.bridge import (
     HARNESS,
     Action,
     Bridge,
+    Observation,
     ResetConfig,
     StepResponse,
     random_action,
 )
+from ofrl.env.features import FeatureState, build_observation
 
 pytestmark = pytest.mark.skipif(
     not (HARNESS / "node_modules" / "tsx").exists(),
@@ -221,3 +227,67 @@ def test_recording(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert action["troopFraction"] == 0.4
     assert action["succeeded"]
     assert action["troopsSent"] == step["lastAction"][0]["troopsSent"] > 0
+
+
+def test_nuke_fixture_requires_explicit_flag() -> None:
+    with Bridge() as bridge, pytest.raises(RuntimeError, match="requires the explicit"):
+        bridge.reset({**NATIONS, "testNuke": {"nation": 0, "type": "atomBomb"}})
+
+
+@pytest.mark.parametrize("kind", ("atomBomb", "hydrogenBomb", "mirv"))
+def test_inbound_nuke_counts_down_and_clears(
+    kind: Literal["atomBomb", "hydrogenBomb", "mirv"], tmp_path: Path
+) -> None:
+    replay = tmp_path / "nuke.jsonl"
+    config: ResetConfig = {
+        **NATIONS,
+        "numNations": 1,
+        "maxTicks": 500,
+        "recordPath": str(replay),
+        "testNuke": {"nation": 0, "type": kind},
+    }
+    with Bridge(_test_nuke=True) as bridge:
+        obs = bridge.reset(config)["obs"][0]
+        rows = [json.loads(line) for line in replay.read_text().splitlines()]
+        nation = next(n for n in obs["neighbors"] if n["id"] == "nation_0")
+        recorded = next(p for p in rows[1]["players"] if p["id"] == nation["id"])
+        assert nation["gold"] == recorded["gold"] > 0
+        expected = dict.fromkeys(nation["unitLevels"], 0)
+        assert nation["unitLevels"] == {**expected, "missileSilo": 1}
+        wilderness = [n for n in obs["neighbors"] if n["kind"] == "wilderness"]
+        assert wilderness
+        for pocket in wilderness:
+            assert pocket["gold"] == pocket["maxTroops"] == pocket["attackingTroops"] == 0
+            assert not pocket["isAllied"]
+            assert pocket["unitLevels"] == expected
+
+        def self_vector(raw: Observation) -> NDArray[np.float32 | np.int8]:
+            return build_observation(raw, FeatureState(16, None, (), "human"))["self"]
+
+        assert self_vector(obs)[39] == 1.0
+        previous: int | None = None
+        flight_ticks = 0
+        feature_index = ("atomBomb", "hydrogenBomb", "mirv").index(kind) + 36
+        for _ in range(500):
+            obs = bridge.step([NOOP], ticks_per_step=1)["obs"][0]
+            threat = obs["incomingNukes"][kind]
+            ticks = threat["ticksToImpact"]
+            vector = self_vector(obs)
+            if ticks is None:
+                assert threat == {"count": 0, "ticksToImpact": None}
+                assert vector[feature_index] == 0
+                assert vector[39] == 1.0
+                if previous is not None:
+                    assert previous == 1
+                    break
+                continue
+            assert threat["count"] == 1
+            assert vector[feature_index] == pytest.approx(log1p(1))
+            assert vector[39] == pytest.approx(ticks / (ticks + 100))
+            if previous is not None:
+                assert ticks == previous - 1
+            previous = ticks
+            flight_ticks += 1
+        else:
+            pytest.fail(f"{kind} failed to launch and clear")
+        assert flight_ticks > 1

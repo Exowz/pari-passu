@@ -35,6 +35,19 @@ def raw_obs() -> Observation:
             "isLandNeighbor": i < 3,
             "distance": 0,
             "borderLength": (3 - i) * 4,
+            "gold": 400 if kind != "wilderness" else 0,
+            "maxTroops": 2000 if kind != "wilderness" else 0,
+            "attackingTroops": 100 if kind != "wilderness" else 0,
+            "isAllied": kind == "agent",
+            "unitLevels": {
+                "city": 2 if kind != "wilderness" else 0,
+                "factory": 0,
+                "port": 0,
+                "missileSilo": 0,
+                "samLauncher": 0,
+                "warship": 0,
+                "defensePost": 0,
+            },
         }
         for i, kind in enumerate(kinds)
     ]
@@ -44,6 +57,13 @@ def raw_obs() -> Observation:
         "myTiles": 10,
         "myTroops": 100,
         "myGold": 1000,
+        "maxTroops": 3000,
+        "attackingTroops": 50,
+        "incomingNukes": {
+            "atomBomb": {"count": 0, "ticksToImpact": None},
+            "hydrogenBomb": {"count": 2, "ticksToImpact": 10},
+            "mirv": {"count": 1, "ticksToImpact": 20},
+        },
         "mapWidth": 10,
         "mapHeight": 10,
         "neighbors": neighbors,
@@ -236,3 +256,23 @@ def test_random_actions_are_valid_with_different_masks(raw_obs: Observation) -> 
             decode_action(action, ordered_ids, raw_obs, info=info)
             assert not info["invalid_action"]
     assert {1, 2, 11, 12, 13, 14} <= first_kinds
+
+
+def test_human_features_append_and_keep_target_masks_aligned(raw_obs: Observation) -> None:
+    indices = (3, 2, 0, 1)
+    fair = build_observation(raw_obs, FeatureState(6, None, indices))
+    human = build_observation(raw_obs, FeatureState(6, None, indices, "human"))
+    env = OpenFrontEnv(EnvConfig(max_neighbors=6, observation="human"))
+    assert env.observation_space.contains(human)
+    np.testing.assert_array_equal(human["self"][:34], fair["self"])
+    np.testing.assert_array_equal(human["neighbors"][:, :11], fair["neighbors"])
+    for key in ("neighbor_mask", "action_mask", "land_target_mask", "sea_target_mask"):
+        np.testing.assert_array_equal(human[key], fair[key])
+    np.testing.assert_allclose(
+        human["self"][34:], [log1p(3000), 1 / 3, 0, log1p(2), log1p(1), 10 / 110]
+    )
+    np.testing.assert_allclose(
+        human["neighbors"][0, 11:],
+        [log1p(400), log1p(400) - log1p(1000), log1p(2000), 0.5, 1, log1p(2), *([0] * 6)],
+    )
+    assert not human["neighbors"][4:].any()
