@@ -211,3 +211,19 @@ def test_phase_a_plan_loads_and_run_names_are_unique() -> None:
             4,
             11,
         )
+
+
+def test_phase_b_training_plan_loads() -> None:
+    root = CONFIGS.parent
+    jobs = load_plan(root / "plans/phase_b_train.toml", root)
+    assert len(jobs) == len({job.name for job in jobs}) == 15
+    for job in jobs:
+        env = job.config.stage_env(0)
+        assert job.config.model.encoder in {"deepsets", "glpe", "attention"}
+        assert env.max_neighbors == 128
+        assert (env.maps, env.difficulty, env.num_nations, env.num_tribes) == (
+            ["big_plains"],
+            "Medium",
+            4,
+            11,
+        )

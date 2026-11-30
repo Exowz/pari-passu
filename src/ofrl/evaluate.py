@@ -119,7 +119,8 @@ class EvaluationPlan(BaseModel):
     checkpoints: list[str] = Field(min_length=1)
     conditions: list[Condition] = Field(min_length=1)
     csv: Path
-    queue_plan: Path | None = None
+    # One queue plan or several: only their completed runs are evaluated.
+    queue_plan: Path | list[Path] | None = None
     base_seed: int = Field(ge=0)
     games: int = Field(default=200, gt=0)
     num_envs: int = Field(default=16, gt=0)
@@ -151,10 +152,12 @@ def _checkpoint_paths(plan: EvaluationPlan, root: Path) -> list[Path]:
     if plan.queue_plan is not None:
         manifest = Manifest(root)
         allowed = set()
-        for job in load_queue_plan(root / plan.queue_plan, root):
-            event = manifest.latest.get(job.name)
-            if event and event.status == "completed" and event.mlflow_run_id:
-                allowed.add(root / "runs" / event.mlflow_run_id)
+        queue_plans = plan.queue_plan if isinstance(plan.queue_plan, list) else [plan.queue_plan]
+        for queue_plan in queue_plans:
+            for job in load_queue_plan(root / queue_plan, root):
+                event = manifest.latest.get(job.name)
+                if event and event.status == "completed" and event.mlflow_run_id:
+                    allowed.add(root / "runs" / event.mlflow_run_id)
 
     paths: set[Path] = set()
     for pattern in plan.checkpoints:

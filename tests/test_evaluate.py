@@ -13,7 +13,16 @@ from test_train import CONFIGS
 
 import ofrl.train as trainer
 from ofrl.env.openfront import OpenFrontEnv, make_vec_env
-from ofrl.evaluate import _SCHEMA, Condition, _evaluation_env, engine_seed, load_plan
+from ofrl.evaluate import (
+    _SCHEMA,
+    Condition,
+    EvaluationPlan,
+    _checkpoint_paths,
+    _evaluation_env,
+    engine_seed,
+    load_plan,
+)
+from ofrl.queue import Event, Manifest
 from ofrl.train_config import load_config
 
 ROOT = CONFIGS.parent
@@ -170,4 +179,40 @@ def test_phase_b_plan_loads() -> None:
         "unseen_pangaea",
         "unseen_oceania",
         "more_neighbors",
+        "crowded",
+        "crowded_more_neighbors",
     ]
+    assert plan.queue_plan == [Path("plans/phase_a.toml"), Path("plans/phase_b_train.toml")]
+
+
+def test_queue_plans_select_completed_runs_from_every_plan(tmp_path: Path) -> None:
+    (tmp_path / "smoke.toml").write_text((CONFIGS / "smoke.toml").read_text())
+    for plan_name, stem in (("a.toml", "alpha"), ("b.toml", "beta")):
+        (tmp_path / plan_name).write_text(
+            f'[[jobs]]\nconfig = "smoke.toml"\nseeds = [0]\nname = "{stem}{{seed}}"\n'
+        )
+    manifest = Manifest(tmp_path)
+    for run_name, run_id in (("alpha0", "runa"), ("beta0", "runb"), ("other0", "runc")):
+        (tmp_path / "runs" / run_id).mkdir(parents=True)
+        (tmp_path / "runs" / run_id / "checkpoint.pt").touch()
+        manifest.record(
+            Event(run_name, "hash", "completed", 1, run_id, "t", "t", "log", "attempt", None)
+        )
+    (tmp_path / "runs" / "rund").mkdir()
+    (tmp_path / "runs" / "rund" / "checkpoint.pt").touch()
+
+    def selected(queue_plan: object) -> list[str]:
+        plan = EvaluationPlan.model_validate(
+            {
+                "checkpoints": ["runs/*/checkpoint.pt"],
+                "conditions": [{"name": "train"}],
+                "csv": "out.csv",
+                "base_seed": 1,
+                "queue_plan": queue_plan,
+            }
+        )
+        return [path.parent.name for path in _checkpoint_paths(plan, tmp_path)]
+
+    assert selected("a.toml") == ["runa"]
+    assert selected(["a.toml", "b.toml"]) == ["runa", "runb"]
+    assert selected(None) == ["runa", "runb", "runc", "rund"]

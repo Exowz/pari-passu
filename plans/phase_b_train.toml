@@ -1,0 +1,137 @@
+# Phase B training: the three full-view networks (all neighbours, up to 128),
+# in the Phase A setting. Seed-major, GPU updates.
+
+[[jobs]]
+config = "configs/deepsets_full.toml"
+seeds = [0]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/glpe_full.toml"
+seeds = [0]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/attention_full.toml"
+seeds = [0]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/deepsets_full.toml"
+seeds = [1]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/glpe_full.toml"
+seeds = [1]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/attention_full.toml"
+seeds = [1]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/deepsets_full.toml"
+seeds = [2]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/glpe_full.toml"
+seeds = [2]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/attention_full.toml"
+seeds = [2]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/deepsets_full.toml"
+seeds = [3]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/glpe_full.toml"
+seeds = [3]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/attention_full.toml"
+seeds = [3]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/deepsets_full.toml"
+seeds = [4]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/glpe_full.toml"
+seeds = [4]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/attention_full.toml"
+seeds = [4]
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
