@@ -17,14 +17,13 @@ from numpy.typing import NDArray
 from ofrl.env.bridge import Bridge, GameResponse, Observation, ResetConfig
 from ofrl.env.config import EnvConfig
 from ofrl.env.features import (
-    NEIGHBOR_FEATURES,
     NUM_ACTIONS,
-    SELF_FEATURES,
     TROOP_FRACTIONS,
     FeatureState,
     ObservationArrays,
     build_observation,
     decode_action,
+    feature_sizes,
     order_neighbors,
 )
 
@@ -53,11 +52,12 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
             [NUM_ACTIONS, config.max_neighbors, len(TROOP_FRACTIONS)]
         )
         n = config.max_neighbors
+        self_features, neighbor_features = feature_sizes(config.observation)
         # 710 bounds log1p of any finite JavaScript number.
         observation_space = spaces.Dict(
             {
-                "self": spaces.Box(0, 710, shape=(SELF_FEATURES,), dtype=np.float32),
-                "neighbors": spaces.Box(-8, 710, shape=(n, NEIGHBOR_FEATURES), dtype=np.float32),
+                "self": spaces.Box(0, 710, shape=(self_features,), dtype=np.float32),
+                "neighbors": spaces.Box(-8, 710, shape=(n, neighbor_features), dtype=np.float32),
                 "neighbor_mask": spaces.MultiBinary(n),
                 "action_mask": spaces.MultiBinary(NUM_ACTIONS),
                 "land_target_mask": spaces.MultiBinary(n),
@@ -143,7 +143,7 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
         self._neighbor_ids = ids
         self._raw_obs = raw
         return build_observation(
-            raw, FeatureState(config.max_neighbors, config.max_ticks, indices)
+            raw, FeatureState(config.max_neighbors, config.max_ticks, indices, config.observation)
         ), {
             "neighbor_ids": ids,
             "real_neighbor_count": len(raw["neighbors"]),

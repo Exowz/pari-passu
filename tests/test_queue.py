@@ -227,3 +227,24 @@ def test_phase_b_training_plan_loads() -> None:
             4,
             11,
         )
+
+
+def test_phase_c_curriculum_plan_loads() -> None:
+    root = CONFIGS.parent
+    jobs = load_plan(root / "plans/phase_c_train.toml", root)
+    assert len(jobs) == len({job.name for job in jobs}) == 15
+    arms = {job.name.rsplit("_seed", 1)[0]: job.config for job in jobs}
+    assert arms["curriculum_glpe_human"].stage_env(0).observation == "human"
+    assert arms["curriculum_glpe_fair"].stage_env(0).observation == "fair"
+    assert arms["curriculum_mlp_sorted_human"].model.encoder == "mlp"
+    for job in jobs:
+        config = job.config
+        assert config.total_steps == 5_000_000
+        assert config.curriculum is not None
+        assert [stage.difficulty for stage in config.curriculum] == [
+            "Easy",
+            "Medium",
+            "Hard",
+            "Impossible",
+        ]
+        assert config.stage_env(0).max_neighbors == 16

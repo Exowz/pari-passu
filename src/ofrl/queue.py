@@ -67,7 +67,12 @@ def load_plan(path: Path, root: Path) -> list[Job]:
             config = TrainConfig.model_validate(
                 {**base.model_dump(), "seed": seed, "run_name": name}
             )
-            canonical = json.dumps(config.model_dump(mode="json"), sort_keys=True)
+            resolved = config.model_dump(mode="json")
+            # Preserve the manifest identity of jobs queued before observation modes.
+            env = resolved["env"]
+            if isinstance(env, dict) and env["observation"] == "fair":
+                del env["observation"]
+            canonical = json.dumps(resolved, sort_keys=True)
             jobs[name] = Job(config, hashlib.sha256(canonical.encode()).hexdigest())
     return list(jobs.values())
 

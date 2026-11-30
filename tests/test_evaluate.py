@@ -80,6 +80,7 @@ max_neighbors = 128
     frame = pl.read_csv(csv)
     assert frame.columns == list(_SCHEMA)
     assert frame.height == 12
+    assert frame["observation"].to_list() == ["fair"] * 12
     train = frame.filter(pl.col("condition") == "train")
     seeds = [engine_seed(19, index) for index in range(3)]
     for name in train["checkpoint"].unique():
@@ -119,17 +120,22 @@ max_neighbors = 128
     assert parquet.stat().st_mtime_ns == mtime
     assert csv.read_bytes() == original
 
-    # Drop a single game and run with a different number of workers.
+    # Resume a pre-observation Parquet with a missing game and a different worker count.
     rows = pl.read_parquet(parquet)
     omitted = rows.row(0, named=True)
     rows.filter(
         (pl.col("checkpoint") != omitted["checkpoint"])
         | (pl.col("condition") != omitted["condition"])
         | (pl.col("game_index") != omitted["game_index"])
-    ).write_parquet(parquet)
+    ).drop("observation").write_parquet(parquet)
     plan.write_text(plan.read_text().replace("num_envs = 2", "num_envs = 1"))
     evaluate()
     assert csv.read_bytes() == original
+    assert (
+        pl.read_parquet(parquet)
+        .sort("checkpoint", "checkpoint_sha256", "condition", "game_index")
+        .equals(rows.sort("checkpoint", "checkpoint_sha256", "condition", "game_index"))
+    )
 
 
 @pytest.mark.slow
@@ -228,3 +234,14 @@ def test_queue_plans_select_completed_runs_from_every_plan(tmp_path: Path) -> No
     assert selected("a.toml") == ["runa"]
     assert selected(["a.toml", "b.toml"]) == ["runa", "runb"]
     assert selected(None) == ["runa", "runb", "runc", "rund"]
+
+
+def test_phase_c_plan_loads() -> None:
+    plan = load_plan(ROOT / "plans/eval_phase_c.toml")
+    assert [condition.name for condition in plan.conditions] == [
+        "easy",
+        "medium",
+        "hard",
+        "impossible",
+    ]
+    assert plan.queue_plan == [Path("plans/phase_c_train.toml")]

@@ -65,6 +65,16 @@ class TrainConfig(BaseModel):
         return values
 
     @model_validator(mode="after")
+    def match_default_human_width(self) -> Self:
+        if (
+            isinstance(self.env, EnvConfig)
+            and self.env.observation == "human"
+            and "width" not in self.model.model_fields_set
+        ):
+            object.__setattr__(self, "model", self.model.model_copy(update={"width": "match"}))
+        return self
+
+    @model_validator(mode="after")
     def validate_training(self) -> Self:
         if self.batch_size % self.ppo.minibatches:
             raise ValueError("num_envs * ppo.rollout_steps must divide evenly into ppo.minibatches")

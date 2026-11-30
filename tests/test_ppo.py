@@ -144,7 +144,7 @@ def test_policy_and_observation_normalizer_checkpoint_round_trip(tmp_path: Path)
     )
 
 
-@pytest.mark.parametrize("path", sorted(CONFIGS.glob("*.toml")), ids=lambda path: path.stem)
+@pytest.mark.parametrize("path", sorted(CONFIGS.rglob("*.toml")), ids=lambda path: path.stem)
 def test_training_configs_load(path: Path) -> None:
     config = load_config(path)
     assert config.batch_size > 0

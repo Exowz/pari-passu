@@ -37,7 +37,7 @@ import {
   PlayerType,
   UnitType,
 } from "../vendor/openfront-rl/src/core/game/Game";
-import { createGame } from "../vendor/openfront-rl/src/core/game/GameImpl";
+import { createGame, GameImpl } from "../vendor/openfront-rl/src/core/game/GameImpl";
 import { GameUpdateType } from "../vendor/openfront-rl/src/core/game/GameUpdates";
 import { TileRef } from "../vendor/openfront-rl/src/core/game/GameMap";
 import {
@@ -50,6 +50,7 @@ import { GameConfig } from "../vendor/openfront-rl/src/core/Schemas";
 
 import { PseudoRandom } from "../vendor/openfront-rl/src/core/PseudoRandom";
 import { OtherUnitType } from "../vendor/openfront-rl/src/core/StatsSchemas";
+import type { DistanceBasedBezierCurve } from "../vendor/openfront-rl/src/core/utilities/Line";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const harness = path.join(repositoryRoot, "vendor/openfront-rl");
@@ -137,6 +138,39 @@ class RLServerConfig implements ServerConfig {
 type PlayerKind = "tribe" | "nation" | "agent";
 type Outcome = "win" | "loss" | "timeout";
 
+const LEVEL_KEYS = {
+  [UnitType.City]: "city",
+  [UnitType.Factory]: "factory",
+  [UnitType.Port]: "port",
+  [UnitType.MissileSilo]: "missileSilo",
+  [UnitType.SAMLauncher]: "samLauncher",
+  [UnitType.Warship]: "warship",
+  [UnitType.DefensePost]: "defensePost",
+} as const;
+const LEVEL_TYPES = Object.keys(LEVEL_KEYS) as (keyof typeof LEVEL_KEYS)[];
+type UnitLevels = Record<(typeof LEVEL_KEYS)[keyof typeof LEVEL_KEYS], number>;
+
+const ZERO_LEVELS: Readonly<UnitLevels> = {
+  city: 0,
+  factory: 0,
+  port: 0,
+  missileSilo: 0,
+  samLauncher: 0,
+  warship: 0,
+  defensePost: 0,
+};
+
+interface NukeThreat {
+  count: number;
+  ticksToImpact: number | null;
+}
+
+interface IncomingNukes {
+  atomBomb: NukeThreat;
+  hydrogenBomb: NukeThreat;
+  mirv: NukeThreat;
+}
+
 interface Neighbor {
   id: string;
   name: string;
@@ -148,6 +182,93 @@ interface Neighbor {
   distance: number;
   kind: PlayerKind | "wilderness";
   borderLength: number;
+  // Public hover-panel gold balance, capacity and committed attack troops.
+  gold: number;
+  maxTroops: number;
+  attackingTroops: number;
+  // Whether this neighbour is allied with the observing agent.
+  isAllied: boolean;
+  // Finished structure and warship levels, matching PlayerView.totalUnitLevels.
+  unitLevels: UnitLevels;
+}
+
+// Self also receives maxTroops and attackingTroops as above, plus incomingNukes.
+// Each threat reports the number of live inbound projectiles of its type and
+// the shortest remaining flight, in ticks (null when absent). The MIRV carrier
+// flight ends at separation and individual warheads are a distinct unit type.
+function emptyIncomingNukes(): IncomingNukes {
+  return {
+    atomBomb: { count: 0, ticksToImpact: null },
+    hydrogenBomb: { count: 0, ticksToImpact: null },
+    mirv: { count: 0, ticksToImpact: null },
+  };
+}
+
+function attackingTroops(player: Player): number {
+  return player.outgoingAttacks().reduce((sum, attack) => sum + attack.troops(), 0);
+}
+
+function unitLevels(player: Player): UnitLevels {
+  const levels = { ...ZERO_LEVELS };
+  for (const unit of player.units(...LEVEL_TYPES)) {
+    if (!unit.isUnderConstruction()) {
+      const type = unit.type() as keyof typeof LEVEL_KEYS;
+      levels[LEVEL_KEYS[type]] += unit.level();
+    }
+  }
+  return levels;
+}
+
+const curveLengths = new WeakMap<DistanceBasedBezierCurve, number>();
+
+function remainingFlightTicks(curve: DistanceBasedBezierCurve, speed: number): number {
+  let length = curveLengths.get(curve);
+  if (length === undefined) {
+    length = 0;
+    const points = curve.getAllPoints();
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      length += Math.sqrt(dx * dx + dy * dy);
+    }
+    curveLengths.set(curve, length);
+  }
+  // PathFinder completes when the travelled distance strictly exceeds the path.
+  const elapsed = Math.round(curve["totalDistance"] / speed);
+  return Math.max(1, Math.floor(length / speed) + 1 - elapsed);
+}
+
+function incomingNukes(game: Game, player: Player): IncomingNukes {
+  const threats = emptyIncomingNukes();
+  if (!(game instanceof GameImpl)) return threats;
+  for (const execution of game.executions()) {
+    if (!(execution instanceof NukeExecution || execution instanceof MirvExecution)) continue;
+    if (!execution.isActive()) continue;
+    // Read flight state from the pinned core. Only report launched, visible
+    // projectiles targeting territory currently owned by the observing player.
+    const unit = execution instanceof NukeExecution ? execution.getNuke() : execution["nuke"];
+    const target = unit?.targetTile();
+    if (!unit?.isActive() || target === undefined || game.owner(target) !== player) continue;
+    const type = unit.type();
+    const threat = type === UnitType.AtomBomb
+      ? threats.atomBomb
+      : type === UnitType.HydrogenBomb
+        ? threats.hydrogenBomb
+        : type === UnitType.MIRV
+          ? threats.mirv
+          : null;
+    if (!threat) continue;
+    const finder = execution["pathFinder"];
+    // NukeExecution publishes its trajectory on launch and moves on the
+    // following tick, when the live curve is created. Preview it without mutation.
+    const curve = finder["curve"] ?? finder["createCurve"](unit.tile(), target);
+    const eta = remainingFlightTicks(curve, execution["speed"]);
+    threat.count++;
+    threat.ticksToImpact = Math.min(threat.ticksToImpact ?? eta, eta);
+  }
+  return threats;
 }
 
 interface LastAction {
@@ -250,6 +371,9 @@ function zombieObservation() {
     myTiles: 0,
     myTroops: 0,
     myGold: 0,
+    maxTroops: 0,
+    attackingTroops: 0,
+    incomingNukes: emptyIncomingNukes(),
     mapWidth: width,
     mapHeight: height,
     neighbors: [] as Neighbor[],
@@ -354,6 +478,11 @@ function getObservation(agent: AgentState) {
       distance: 1,
       kind: playerKind(player),
       borderLength,
+      gold: Number(player.gold()),
+      maxTroops: game.config().maxTroops(player),
+      attackingTroops: attackingTroops(player),
+      isAllied: rlPlayer.isAlliedWith(player),
+      unitLevels: unitLevels(player),
     });
   }
 
@@ -418,6 +547,11 @@ function getObservation(agent: AgentState) {
         distance: 0,
         kind: "wilderness",
         borderLength: ourBorderSet.size,
+        gold: 0,
+        maxTroops: 0,
+        attackingTroops: 0,
+        isAllied: false,
+        unitLevels: ZERO_LEVELS,
       });
     }
 
@@ -617,6 +751,9 @@ function getObservation(agent: AgentState) {
     myTiles,
     myTroops,
     myGold,
+    maxTroops: game.config().maxTroops(rlPlayer),
+    attackingTroops: attackingTroops(rlPlayer),
+    incomingNukes: incomingNukes(game, rlPlayer),
     mapWidth: width,
     mapHeight: height,
     neighbors,
@@ -1053,6 +1190,12 @@ interface RewardWeights {
   territory: number;
 }
 
+const TEST_NUKES = {
+  atomBomb: UnitType.AtomBomb,
+  hydrogenBomb: UnitType.HydrogenBomb,
+  mirv: UnitType.MIRV,
+} as const;
+
 interface ResetConfig {
   map?: string;
   numAgents?: number;
@@ -1065,6 +1208,7 @@ interface ResetConfig {
   seed?: number;
   recordPath?: string;
   recordEveryTicks?: number;
+  testNuke?: { nation: number; type: keyof typeof TEST_NUKES };
 }
 
 // Replay raster arrays use row-major [value, runLength] pairs. Owner IDs
@@ -1164,6 +1308,20 @@ function positiveInteger(value: number, name: string) {
 }
 
 async function resetGame(config: ResetConfig = {}) {
+  const testNuke = config.testNuke;
+  if (testNuke !== undefined) {
+    if (!process.argv.includes("--test-nuke")) {
+      throw new Error("testNuke requires the explicit --test-nuke bridge flag");
+    }
+    if (
+      !testNuke ||
+      !Number.isSafeInteger(testNuke.nation) ||
+      testNuke.nation < 0 ||
+      !Object.prototype.hasOwnProperty.call(TEST_NUKES, testNuke.type)
+    ) {
+      throw new Error("testNuke requires a nation index and a supported nuke type");
+    }
+  }
   const mapName = config.map || "plains";
   const seed = config.seed ?? randomInt(2 ** 32);
   if (!Number.isSafeInteger(seed)) throw new Error("seed must be an integer");
@@ -1209,6 +1367,8 @@ async function resetGame(config: ResetConfig = {}) {
     infiniteTroops: false,
     instantBuild: false,
     randomSpawn: false,
+    // The nuke fixture launches as soon as spawn completes.
+    ...(testNuke === undefined ? {} : { spawnImmunityDuration: 0 }),
   };
 
   const serverConfig = new RLServerConfig();
@@ -1282,6 +1442,28 @@ async function resetGame(config: ResetConfig = {}) {
   while (game.inSpawnPhase() && spawnTicks < 500) {
     game.executeNextTick();
     spawnTicks++;
+  }
+
+  if (testNuke !== undefined) {
+    const id = `nation_${testNuke.nation}`;
+    if (!game.hasPlayer(id)) throw new Error(`No spawned test nation: ${id}`);
+    const nation = game.player(id);
+    const target = game.player(humans[0].id);
+    const sourceTile = nation.borderTiles().values().next().value;
+    const targetTile = target.borderTiles().values().next().value;
+    if (sourceTile === undefined || targetTile === undefined) {
+      throw new Error("The test nation and agent must own territory");
+    }
+    const type = TEST_NUKES[testNuke.type];
+    const silo = UnitType.MissileSilo;
+    nation.addGold(game.unitInfo(silo).cost(game, nation));
+    nation.buildUnit(silo, sourceTile, {});
+    nation.addGold(game.unitInfo(type).cost(game, nation));
+    game.addExecution(
+      type === UnitType.MIRV
+        ? new MirvExecution(nation, targetTile)
+        : new NukeExecution(type, nation, targetTile, sourceTile),
+    );
   }
 
   totalTiles = game.width() * game.height();

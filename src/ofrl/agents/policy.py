@@ -12,13 +12,13 @@ from ofrl.agents.encoders import Encoder as Encoder
 from ofrl.agents.encoders import MLPEncoder as MLPEncoder
 from ofrl.agents.encoders import _initialize, make_encoder
 from ofrl.agents.model_config import ModelConfig
+from ofrl.env.config import ObservationMode
 from ofrl.env.features import (
     LAND_ACTION,
-    NEIGHBOR_FEATURES,
     NUM_ACTIONS,
     SEA_ACTIONS,
-    SELF_FEATURES,
     TROOP_FRACTIONS,
+    feature_sizes,
 )
 
 
@@ -74,11 +74,16 @@ class OpenFrontPolicy(Policy):
         self.target_type: Tensor
 
     @classmethod
-    def from_config(cls, model: ModelConfig, slots: int) -> "OpenFrontPolicy":
+    def from_config(
+        cls, model: ModelConfig, slots: int, observation: ObservationMode = "fair"
+    ) -> "OpenFrontPolicy":
         if model.width == "match":
-            width = match_width(model, reference_parameter_count(), slots=slots)
+            width = match_width(
+                model, reference_parameter_count(), slots=slots, observation=observation
+            )
             model = model.model_copy(update={"width": width})
-        return cls(make_encoder(model, SELF_FEATURES, NEIGHBOR_FEATURES, slots), slots)
+        self_features, neighbor_features = feature_sizes(observation)
+        return cls(make_encoder(model, self_features, neighbor_features, slots), slots)
 
     def _type(self, obs: TensorObs, embedding: Tensor) -> MaskedCategorical:
         return MaskedCategorical(self.type_head(embedding), obs["action_mask"])
@@ -222,7 +227,13 @@ def reference_parameter_count() -> int:
         return parameter_count(OpenFrontPolicy.from_config(ModelConfig(), slots=16))
 
 
-def match_width(encoder: ModelConfig, target_params: int, *, slots: int = 16) -> int:
+def match_width(
+    encoder: ModelConfig,
+    target_params: int,
+    *,
+    slots: int = 16,
+    observation: ObservationMode = "fair",
+) -> int:
     """Find the closest whole-policy size, breaking ties toward the smaller width."""
     stride = encoder.heads if encoder.encoder == "attention" else 1
 
@@ -230,7 +241,7 @@ def match_width(encoder: ModelConfig, target_params: int, *, slots: int = 16) ->
         config = encoder.model_copy(update={"width": units * stride})
         # Count actual parameters without allocating weights or consuming the training RNG.
         with torch.device("meta"):
-            return parameter_count(OpenFrontPolicy.from_config(config, slots))
+            return parameter_count(OpenFrontPolicy.from_config(config, slots, observation))
 
     # Each architecture's count increases strictly with width.
     low = high = 1

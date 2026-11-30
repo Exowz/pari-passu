@@ -24,6 +24,22 @@
 | neighbors | 6 | Border length | log1p |
 | neighbors | 7-10 | Kind | One-hot: tribe, nation, agent, wilderness |
 
+Human mode appends these features after the fair view:
+
+| Vector | Index | Feature | Scaling or encoding |
+| --- | --- | --- | --- |
+| self | 34 | Maximum troops | log1p |
+| self | 35 | Attacking share | Attacking / (stationed + attacking), 0 if empty |
+| self | 36-38 | Inbound atom, hydrogen, MIRV counts | log1p per type |
+| self | 39 | Ticks t to nearest impact | t / (t + 100), or 1 with no flight |
+| neighbors | 11 | Gold | log1p |
+| neighbors | 12 | Gold relative to ours | log((1 + theirs) / (1 + ours)), clipped to [-8, 8] |
+| neighbors | 13 | Maximum troops | log1p |
+| neighbors | 14 | Attacking share | Same as self index 35 |
+| neighbors | 15 | Allied with us | 0 or 1 |
+| neighbors | 16-18 | City, Factory, Port levels | log1p per type |
+| neighbors | 19-22 | Missile Silo, SAM Launcher, Warship, Defense Post levels | log1p per type |
+
 All feature arrays are float32. Masks are int8 with values 0 and 1.
 """
 
@@ -36,8 +52,8 @@ from operator import index
 import numpy as np
 from numpy.typing import NDArray
 
-from ofrl.env.bridge import Action, Observation
-from ofrl.env.config import NeighborOrder
+from ofrl.env.bridge import Action, Neighbor, Observation
+from ofrl.env.config import NeighborOrder, ObservationMode
 
 UNIT_TYPES = (
     "Transport",
@@ -64,8 +80,6 @@ _KIND_FEATURES = {
     "agent": (0, 0, 1, 0),
     "wilderness": (0, 0, 0, 1),
 }
-SELF_FEATURES = 34
-NEIGHBOR_FEATURES = 11
 NUM_ACTIONS = 17
 TROOP_FRACTIONS = (0.2, 0.4, 0.6, 0.8, 1.0)
 LAND_ACTION = 1
@@ -94,11 +108,56 @@ _ACTIONS: tuple[Action, ...] = (
 type ObservationArrays = dict[str, NDArray[np.float32 | np.int8]]
 
 
+def feature_sizes(observation: ObservationMode) -> tuple[int, int]:
+    """Return the widths of the self vector and each neighbour row."""
+    return (40, 23) if observation == "human" else (34, 11)
+
+
+def _attacking_share(stationed: float, attacking: float) -> float:
+    total = stationed + attacking
+    return attacking / total if total > 0 else 0.0
+
+
+def _human_self(raw: Observation) -> tuple[float, ...]:
+    threats = raw["incomingNukes"]
+    ordered = (threats["atomBomb"], threats["hydrogenBomb"], threats["mirv"])
+    nearest = min(
+        (ticks for threat in ordered if (ticks := threat["ticksToImpact"]) is not None),
+        default=None,
+    )
+    return (
+        log1p(raw["maxTroops"]),
+        _attacking_share(raw["myTroops"], raw["attackingTroops"]),
+        *(log1p(threat["count"]) for threat in ordered),
+        nearest / (nearest + 100) if nearest is not None else 1.0,
+    )
+
+
+def _human_neighbor(neighbor: Neighbor, own_gold: float) -> tuple[float, ...]:
+    gold = log1p(neighbor["gold"])
+    levels = neighbor["unitLevels"]
+    return (
+        gold,
+        min(8, max(-8, gold - own_gold)),
+        log1p(neighbor["maxTroops"]),
+        _attacking_share(neighbor["troops"], neighbor["attackingTroops"]),
+        float(neighbor["isAllied"]),
+        log1p(levels["city"]),
+        log1p(levels["factory"]),
+        log1p(levels["port"]),
+        log1p(levels["missileSilo"]),
+        log1p(levels["samLauncher"]),
+        log1p(levels["warship"]),
+        log1p(levels["defensePost"]),
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class FeatureState:
     max_neighbors: int
     max_ticks: int | None
     neighbor_indices: Sequence[int]
+    observation: ObservationMode = "fair"
 
 
 def order_neighbors(
@@ -133,11 +192,13 @@ def build_observation(raw_obs: Observation, state: FeatureState) -> ObservationA
     tick = raw_obs["tick"]
     progress = min(tick / state.max_ticks, 1) if state.max_ticks else tick / (tick + 1000)
     own_troops = log1p(raw_obs["myTroops"])
+    own_gold = log1p(raw_obs["myGold"])
+    human = state.observation == "human"
     self_features = np.array(
         (
             raw_obs["territoryPct"],
             own_troops,
-            log1p(raw_obs["myGold"]),
+            own_gold,
             log1p(raw_obs["incomingAttacks"]),
             log1p(raw_obs["outgoingAttacks"]),
             *(log1p(units[unit]) for unit in UNIT_TYPES),
@@ -150,10 +211,13 @@ def build_observation(raw_obs: Observation, state: FeatureState) -> ObservationA
             *(raw_obs["lastBuildResult"] == result for result in _BUILD_RESULTS),
             raw_obs["lastActionSucceeded"],
             log1p(len(raw_obs["neighbors"])),
+            *(_human_self(raw_obs) if human else ()),
         ),
         dtype=np.float32,
     )
-    neighbors = np.zeros((state.max_neighbors, NEIGHBOR_FEATURES), dtype=np.float32)
+    neighbors = np.zeros(
+        (state.max_neighbors, feature_sizes(state.observation)[1]), dtype=np.float32
+    )
     neighbor_mask = np.zeros(state.max_neighbors, dtype=np.int8)
     neighbor_mask[: len(state.neighbor_indices)] = 1
     land_mask = np.zeros(state.max_neighbors, dtype=np.int8)
@@ -171,6 +235,7 @@ def build_observation(raw_obs: Observation, state: FeatureState) -> ObservationA
             neighbor["distance"],
             log1p(neighbor["borderLength"]),
             *_KIND_FEATURES[neighbor["kind"]],
+            *(_human_neighbor(neighbor, own_gold) if human else ()),
         )
         land_mask[row] = land = raw_obs["landTargetMask"][raw_index]
         sea_mask[row] = sea = raw_obs["seaTargetMask"][raw_index]
