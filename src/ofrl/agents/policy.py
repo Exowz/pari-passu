@@ -1,5 +1,6 @@
 """Actor-critic policies and the encoder contract for OpenFront."""
 
+from collections.abc import Sequence
 from functools import cache
 
 import torch
@@ -114,19 +115,31 @@ class OpenFrontPolicy(Policy):
         return MaskedCategorical(self.troop_head(inputs))
 
     def _run(
-        self, obs: TensorObs, action: Tensor | None
+        self,
+        obs: TensorObs,
+        action: Tensor | None,
+        *,
+        greedy: bool = False,
+        generators: Sequence[torch.Generator] | None = None,
     ) -> tuple[Tensor, Tensor, Tensor, dict[str, Tensor]]:
+        def choose(distribution: MaskedCategorical, head: int) -> Tensor:
+            if action is not None:
+                return action[:, head]
+            if greedy:
+                return distribution.log_probs.argmax(dim=-1)
+            return distribution.sample(generators)
+
         embedding, neighbors = self.encoder(obs)
         types = self._type(obs, embedding)
-        kind = types.sample() if action is None else action[:, 0]
+        kind = choose(types, 0)
         uses_target = self.target_type[kind]
         uses_troops = (kind == LAND_ACTION) | (kind == 2)
 
         targets = self._target(obs, embedding, neighbors, kind)
-        target = targets.sample() if action is None else action[:, 1]
+        target = choose(targets, 1)
         target = target.masked_fill(~uses_target, 0)
         troops = self._troops(embedding, neighbors, kind, target)
-        bucket = troops.sample() if action is None else action[:, 2]
+        bucket = choose(troops, 2)
         bucket = bucket.masked_fill(~uses_troops, 0)
 
         log_prob = (
@@ -150,8 +163,14 @@ class OpenFrontPolicy(Policy):
             entropies,
         )
 
-    def act(self, obs: TensorObs) -> tuple[Tensor, Tensor, Tensor]:
-        action, log_prob, value, _ = self._run(obs, None)
+    def act(
+        self,
+        obs: TensorObs,
+        *,
+        greedy: bool = False,
+        generators: Sequence[torch.Generator] | None = None,
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        action, log_prob, value, _ = self._run(obs, None, greedy=greedy, generators=generators)
         return action, log_prob, value
 
     def evaluate(self, obs: TensorObs, action: Tensor) -> Evaluation:

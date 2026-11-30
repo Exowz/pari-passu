@@ -1,0 +1,439 @@
+"""Evaluate saved OpenFront policies on paired, local games.
+
+The Parquet and CSV contain one row per checkpoint, condition and game:
+
+- checkpoint, checkpoint_sha256: repository-relative path and content identity.
+- run_name, variant, encoder: training run name, policy variant and architecture.
+- training_neighbor_order, training_seed, training_max_neighbors: training settings.
+- checkpoint_steps: cumulative environment steps at the saved update.
+- condition: evaluation condition name from the plan.
+- map, difficulty, num_nations, num_tribes: actual map and bot settings.
+- max_neighbors: observation capacity.
+- max_ticks: effective engine tick cap. The plan fallback applies when the
+  condition's environment has no cap and leaves its tick-progress feature unchanged.
+- game_index, engine_seed: zero-based paired game index and exact bridge reset seed.
+- action_selection: sample or greedy, applied separately at each action head.
+- outcome, win: win/loss/timeout and a boolean for a win.
+- ticks_survived: engine ticks alive.
+- peak_territory_share, final_territory_share: fractions of total map tiles.
+- kills, final_gold: opponents killed and gold at game end.
+- raw_return: sum of unscaled step rewards.
+- kill_credit, death_penalty, winner_bonus, potential_shaping: summed engine rewards
+  for each component, with the weights from the evaluation environment.
+- mean_real_neighbors, max_real_neighbors: full list sizes across acted-on observations.
+- truncated_neighbor_step_share: fraction of actions taken with more real neighbours
+  than max_neighbors.
+- plan_hash: fingerprint of the evaluation settings, used to validate a resumed plan.
+
+Plan paths and checkpoint globs are relative to the repository root.
+"""
+
+import argparse
+import fcntl
+import hashlib
+import io
+import json
+import os
+import tomllib
+from collections import deque
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+import numpy as np
+import polars as pl
+import torch
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from ofrl.agents.normalize import ObservationNormalizer
+from ofrl.agents.policy import OpenFrontPolicy
+from ofrl.agents.ppo import tensor_observation
+from ofrl.env.config import EnvConfig
+from ofrl.env.openfront import EVALUATION_SEED_MIN, make_vec_env
+from ofrl.queue import Manifest
+from ofrl.queue import load_plan as load_queue_plan
+from ofrl.train import _interrupt_flag, make_policy
+from ofrl.train_config import TrainConfig, apply_overrides
+
+# "EVAL", used to derive a stream separate from all training worker streams.
+_EVALUATION_TAG = 0x4556414C
+_COMPONENTS = {
+    "killCredit": "kill_credit",
+    "deathPenalty": "death_penalty",
+    "winnerBonus": "winner_bonus",
+    "potentialShaping": "potential_shaping",
+}
+_SCHEMA = {
+    "checkpoint": pl.String,
+    "checkpoint_sha256": pl.String,
+    "run_name": pl.String,
+    "variant": pl.String,
+    "encoder": pl.String,
+    "training_neighbor_order": pl.String,
+    "training_seed": pl.Int64,
+    "training_max_neighbors": pl.Int64,
+    "checkpoint_steps": pl.Int64,
+    "condition": pl.String,
+    "map": pl.String,
+    "difficulty": pl.String,
+    "num_nations": pl.Int64,
+    "num_tribes": pl.Int64,
+    "max_neighbors": pl.Int64,
+    "max_ticks": pl.Int64,
+    "game_index": pl.Int64,
+    "engine_seed": pl.Int64,
+    "action_selection": pl.String,
+    "outcome": pl.String,
+    "win": pl.Boolean,
+    "ticks_survived": pl.Int64,
+    "peak_territory_share": pl.Float64,
+    "final_territory_share": pl.Float64,
+    "kills": pl.Int64,
+    "final_gold": pl.Int64,
+    "raw_return": pl.Float64,
+    **dict.fromkeys(_COMPONENTS.values(), pl.Float64),
+    "mean_real_neighbors": pl.Float64,
+    "max_real_neighbors": pl.Int64,
+    "truncated_neighbor_step_share": pl.Float64,
+    "plan_hash": pl.String,
+}
+_KEY = ("checkpoint", "checkpoint_sha256", "condition", "game_index")
+
+
+class Condition(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1)
+    overrides: dict[str, Any] = Field(default_factory=dict)
+    games: int | None = Field(default=None, gt=0)
+    set_encoders_only: bool = False
+
+    @model_validator(mode="after")
+    def validate_overrides(self) -> "Condition":
+        apply_overrides({}, {"env": self.overrides})
+        return self
+
+
+class EvaluationPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    checkpoints: list[str] = Field(min_length=1)
+    conditions: list[Condition] = Field(min_length=1)
+    csv: Path
+    queue_plan: Path | None = None
+    base_seed: int = Field(ge=0)
+    games: int = Field(default=200, gt=0)
+    num_envs: int = Field(default=16, gt=0)
+    max_ticks: int = Field(default=6_000, gt=0)
+    action_selection: Literal["sample", "greedy"] = "sample"
+
+    @model_validator(mode="after")
+    def unique_conditions(self) -> "EvaluationPlan":
+        names = {condition.name for condition in self.conditions}
+        if len(names) != len(self.conditions):
+            raise ValueError("Evaluation condition names must be unique")
+        return self
+
+
+def load_plan(path: Path) -> EvaluationPlan:
+    with path.open("rb") as file:
+        return EvaluationPlan.model_validate(tomllib.load(file))
+
+
+def engine_seed(base_seed: int, game_index: int) -> int:
+    """Reserve the upper half of JavaScript's safe integer range for evaluation."""
+    sequence = np.random.SeedSequence([base_seed, _EVALUATION_TAG, game_index])
+    value = int(sequence.generate_state(1, dtype=np.uint64)[0])
+    return EVALUATION_SEED_MIN + (value % EVALUATION_SEED_MIN)
+
+
+def _checkpoint_paths(plan: EvaluationPlan, root: Path) -> list[Path]:
+    allowed: set[Path] | None = None
+    if plan.queue_plan is not None:
+        manifest = Manifest(root)
+        allowed = set()
+        for job in load_queue_plan(root / plan.queue_plan, root):
+            event = manifest.latest.get(job.name)
+            if event and event.status == "completed" and event.mlflow_run_id:
+                allowed.add(root / "runs" / event.mlflow_run_id)
+
+    paths: set[Path] = set()
+    for pattern in plan.checkpoints:
+        path = Path(pattern)
+        if path.is_absolute():
+            matches = Path(path.anchor).glob(str(path.relative_to(path.anchor)))
+        else:
+            matches = root.glob(pattern)
+        for match in matches:
+            if match.is_file() and (
+                allowed is None or any(match.is_relative_to(parent) for parent in allowed)
+            ):
+                paths.add(match.resolve())
+    if not paths:
+        raise ValueError("No evaluation checkpoints matched the plan")
+    return sorted(paths)
+
+
+def _evaluation_env(config: TrainConfig, stage: int, condition: Condition) -> EnvConfig:
+    base = config.stage_env(stage)
+    values = {"env": base.model_dump()}
+    values["env"]["record_dir"] = None
+    changed = apply_overrides(values, {"env": condition.overrides}).env
+    assert isinstance(changed, EnvConfig)
+    return changed
+
+
+@dataclass
+class Game:
+    index: int
+    engine_seed: int
+    map_name: str
+    raw_return: float = 0.0
+    steps: int = 0
+    neighbors_total: int = 0
+    neighbors_max: int = 0
+    neighbors_truncated: int = 0
+    components: dict[str, float] = field(default_factory=lambda: dict.fromkeys(_COMPONENTS, 0.0))
+
+    def record_step(
+        self, reward: float, components: dict[str, float], neighbors: int, slots: int
+    ) -> None:
+        self.raw_return += reward
+        self.steps += 1
+        self.neighbors_total += neighbors
+        self.neighbors_max = max(self.neighbors_max, neighbors)
+        self.neighbors_truncated += int(neighbors > slots)
+        for name in self.components:
+            self.components[name] += components[name]
+
+    def row(self, final: dict[str, Any], territory: float, worker: int) -> dict[str, Any]:
+        stats = final["episode_stats"][worker]
+        outcome = final["outcome"][worker]
+        return {
+            "game_index": self.index,
+            "engine_seed": self.engine_seed,
+            "map": self.map_name,
+            "outcome": outcome,
+            "win": outcome == "win",
+            "ticks_survived": stats["ticksSurvived"],
+            "peak_territory_share": stats["peakTerritoryShare"],
+            "final_territory_share": territory,
+            "kills": stats["kills"],
+            "final_gold": stats["finalGold"],
+            "raw_return": self.raw_return,
+            **{column: self.components[key] for key, column in _COMPONENTS.items()},
+            "mean_real_neighbors": self.neighbors_total / self.steps,
+            "max_real_neighbors": self.neighbors_max,
+            "truncated_neighbor_step_share": self.neighbors_truncated / self.steps,
+        }
+
+
+def _games(
+    policy: OpenFrontPolicy,
+    checkpoint: dict[str, Any],
+    config: EnvConfig,
+    plan: EvaluationPlan,
+    indices: list[int],
+    interrupted: list[bool],
+    *,
+    engine_max_ticks: int,
+) -> Iterator[list[dict[str, Any]]]:
+    workers = min(plan.num_envs, len(indices))
+    schedules = [deque(indices[worker::workers]) for worker in range(workers)]
+    seeds = [[engine_seed(plan.base_seed, index) for index in lane] for lane in schedules]
+    env = make_vec_env(
+        config,
+        workers,
+        learner_handles_sigint=True,
+        game_seeds=seeds,
+        engine_max_ticks=engine_max_ticks,
+    )
+    generators = [torch.Generator() for _ in schedules]
+
+    def start(worker: int, info: dict[str, Any]) -> Game | None:
+        if not schedules[worker]:
+            return None
+        game = Game(
+            schedules[worker].popleft(),
+            int(info["engine_seed"][worker]),
+            str(info["map"][worker]),
+        )
+        generators[worker].manual_seed(game.engine_seed)
+        return game
+
+    try:
+        obs, info = env.reset()
+        games = [start(worker, info) for worker in range(workers)]
+        remaining = len(indices)
+        normalizer_state = checkpoint.get("observation_normalizer")
+        normalizer = None
+        if normalizer_state is not None:
+            normalizer = ObservationNormalizer(tensor_observation(obs))
+            normalizer.load_state_dict(normalizer_state)
+            normalizer.eval()
+        while remaining and not interrupted[0]:
+            counts = info["real_neighbor_count"]
+            with torch.inference_mode():
+                inputs = tensor_observation(obs)
+                if normalizer is not None:
+                    inputs = normalizer(inputs)
+                greedy = plan.action_selection == "greedy"
+                actions, _, _ = policy.act(
+                    inputs, greedy=greedy, generators=None if greedy else generators
+                )
+            obs, rewards, terminated, truncated, info = env.step(actions.numpy())
+            finished = terminated | truncated
+            rows: list[dict[str, Any]] = []
+            for worker, game in enumerate(games):
+                if game is None:
+                    continue
+                source = info["final_info"] if finished[worker] else info
+                game.record_step(
+                    float(rewards[worker]),
+                    source["reward_components"][worker],
+                    int(counts[worker]),
+                    config.max_neighbors,
+                )
+                if finished[worker]:
+                    territory = float(info["final_obs"][worker]["self"][0])
+                    rows.append(game.row(source, territory, worker))
+                    games[worker] = start(worker, info)
+                    remaining -= 1
+            if rows:
+                yield rows
+    finally:
+        env.close()
+
+
+def _atomic_export(frame: pl.DataFrame, path: Path, *, csv: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    if csv:
+        frame.write_csv(temporary)
+    else:
+        frame.write_parquet(temporary)
+    temporary.replace(path)
+
+
+def _evaluate(
+    plan: EvaluationPlan, root: Path, parquet: Path, interrupted: list[bool]
+) -> pl.DataFrame:
+    frame = pl.read_parquet(parquet) if parquet.exists() else pl.DataFrame(schema=_SCHEMA)
+    settings = plan.model_dump(
+        mode="json", exclude={"checkpoints", "queue_plan", "csv", "num_envs"}
+    )
+    # Results from before the engine-only cap may contain shifted policy inputs.
+    settings["engine_only_tick_cap"] = True
+    plan_hash = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+    if frame.height and frame["plan_hash"].unique().to_list() != [plan_hash]:
+        raise ValueError(
+            f"Evaluation settings or observation handling changed for results at {parquet}"
+        )
+    done = set(frame.select(_KEY).iter_rows())
+    torch.set_num_threads(1)
+    for path in _checkpoint_paths(plan, root):
+        if interrupted[0]:
+            break
+        content = path.read_bytes()
+        identity = (os.path.relpath(path, root), hashlib.sha256(content).hexdigest())
+        checkpoint = torch.load(io.BytesIO(content), map_location="cpu", weights_only=True)
+        config = TrainConfig.model_validate(checkpoint["config"])
+        if config.env == "cartpole":
+            raise ValueError(f"OpenFront evaluation requires an OpenFront checkpoint: {path}")
+        policy = make_policy(config)
+        assert isinstance(policy, OpenFrontPolicy)
+        policy.load_state_dict(checkpoint["policy"])
+        policy.eval()
+        encoder = config.model.encoder
+        order = config.env.neighbor_order
+        variant = f"mlp_{order}" if encoder == "mlp" else encoder
+        if encoder != "mlp" and config.env.max_neighbors > 16:
+            variant += "_full"
+        for condition in plan.conditions:
+            if interrupted[0]:
+                break
+            if condition.set_encoders_only and encoder == "mlp":
+                print(f"Skipping {config.run_name} / {condition.name}: requires a set encoder")
+                continue
+            indices = [
+                index
+                for index in range(condition.games or plan.games)
+                if (*identity, condition.name, index) not in done
+            ]
+            if not indices:
+                continue
+            env = _evaluation_env(config, checkpoint.get("stage", 0), condition)
+            engine_max_ticks = env.max_ticks if env.max_ticks is not None else plan.max_ticks
+            if encoder == "mlp" and env.max_neighbors != config.env.max_neighbors:
+                raise ValueError(f"{condition.name} changes the MLP's fixed max_neighbors")
+            metadata = {
+                "checkpoint": identity[0],
+                "checkpoint_sha256": identity[1],
+                "run_name": config.run_name,
+                "variant": variant,
+                "encoder": encoder,
+                "training_neighbor_order": order,
+                "training_seed": config.seed,
+                "training_max_neighbors": config.env.max_neighbors,
+                "checkpoint_steps": checkpoint["steps"],
+                "condition": condition.name,
+                "difficulty": env.difficulty,
+                "num_nations": env.num_nations,
+                "num_tribes": env.num_tribes,
+                "max_neighbors": env.max_neighbors,
+                "max_ticks": engine_max_ticks,
+                "action_selection": plan.action_selection,
+                "plan_hash": plan_hash,
+            }
+            for rows in _games(
+                policy,
+                checkpoint,
+                env,
+                plan,
+                indices,
+                interrupted,
+                engine_max_ticks=engine_max_ticks,
+            ):
+                frame.vstack(
+                    pl.DataFrame([{**metadata, **row} for row in rows], schema=_SCHEMA),
+                    in_place=True,
+                )
+                _atomic_export(frame, parquet)
+            print(f"{config.run_name} / {condition.name}: {path.name}", flush=True)
+    if not parquet.exists():
+        _atomic_export(frame, parquet)
+    return frame
+
+
+def evaluate(plan: EvaluationPlan, root: Path, name: str) -> Path:
+    root = root.resolve()
+    parquet = root / "results" / "raw" / f"{name}.parquet"
+    csv = root / plan.csv
+    if csv.resolve() == parquet.resolve():
+        raise ValueError("The CSV and Parquet must have distinct paths")
+    parquet.parent.mkdir(parents=True, exist_ok=True)
+    with parquet.with_suffix(".lock").open("a") as lock, _interrupt_flag() as interrupted:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError(f"Evaluation plan {name!r} is already running") from exc
+        frame = _evaluate(plan, root, parquet, interrupted)
+        _atomic_export(frame.sort(_KEY), csv, csv=True)
+        if interrupted[0]:
+            raise KeyboardInterrupt
+    return csv
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Evaluate saved OpenFront policies.")
+    parser.add_argument("plan", type=Path)
+    args = parser.parse_args()
+    try:
+        print(evaluate(load_plan(args.plan), Path.cwd(), args.plan.stem))
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    except KeyboardInterrupt:
+        raise SystemExit(130) from None
+
+
+if __name__ == "__main__":
+    main()

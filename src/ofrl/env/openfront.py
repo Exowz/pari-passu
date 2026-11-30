@@ -3,7 +3,7 @@
 import os
 import signal
 from collections import UserDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from functools import partial
 from typing import cast
 
@@ -29,14 +29,26 @@ from ofrl.env.features import (
 )
 
 _AGENT_INDEX = 0
+EVALUATION_SEED_MIN = 2**52
 
 
 class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
     """A single learner playing against the headless engine's built-in bots."""
 
-    def __init__(self, config: EnvConfig, env_index: int = 0) -> None:
+    def __init__(
+        self,
+        config: EnvConfig,
+        env_index: int = 0,
+        *,
+        game_seeds: Sequence[int] | None = None,
+        engine_seed_offset: int = 0,
+        engine_max_ticks: int | None = None,
+    ) -> None:
         self.config = config
         self.env_index = env_index
+        self._game_seeds = game_seeds
+        self._engine_seed_offset = engine_seed_offset
+        self._engine_max_ticks = config.max_ticks if engine_max_ticks is None else engine_max_ticks
         self.action_space = spaces.MultiDiscrete(
             [NUM_ACTIONS, config.max_neighbors, len(TROOP_FRACTIONS)]
         )
@@ -80,18 +92,26 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
         # Use an independent 32-bit engine seed for each game. Explicit Gym
         # reseeding restarts the sequence, while replay filenames stay unique.
         game_seed = np.random.SeedSequence(self._base_seed, spawn_key=(self._game_number,))
+        engine_seed = self._engine_seed_offset + int(game_seed.generate_state(1)[0])
+        map_rng = self.np_random
+        if self._game_seeds is not None:
+            # SAME_STEP can reset a spare slot after its last scheduled game.
+            # Every scheduled game is independent of the worker and its history.
+            engine_seed = self._game_seeds[min(self._game_number, len(self._game_seeds) - 1)]
+            game_seed = np.random.SeedSequence(engine_seed)
+            map_rng = np.random.default_rng(game_seed)
         config = self.config
         request: ResetConfig = {
-            "map": config.maps[self.np_random.integers(len(config.maps))],
+            "map": config.maps[map_rng.integers(len(config.maps))],
             "numAgents": 1,
             "numNations": config.num_nations,
             "numTribes": config.num_tribes,
             "difficulty": config.difficulty,
             "rewardWeights": config.reward_weights.bridge_weights(),
-            "seed": int(game_seed.generate_state(1)[0]),
+            "seed": engine_seed,
         }
-        if config.max_ticks is not None:
-            request["maxTicks"] = config.max_ticks
+        if self._engine_max_ticks is not None:
+            request["maxTicks"] = self._engine_max_ticks
         if config.record_dir is not None:
             path = config.record_dir / f"env-{self.env_index}-game-{self._record_number}.jsonl"
             request["recordPath"] = str(path)
@@ -108,7 +128,9 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
                 player["id"]: self._order_rng.random()
                 for player in response["obs"][_AGENT_INDEX]["allPlayers"]
             }
-        return self._observe(response)
+        obs, info = self._observe(response)
+        info.update(map=request["map"], engine_seed=engine_seed)
+        return obs, info
 
     def _observe(self, response: GameResponse) -> tuple[ObservationArrays, dict[str, object]]:
         raw = response["obs"][_AGENT_INDEX]
@@ -124,6 +146,7 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
             raw, FeatureState(config.max_neighbors, config.max_ticks, indices)
         ), {
             "neighbor_ids": ids,
+            "real_neighbor_count": len(raw["neighbors"]),
             "outcome": response["gameInfo"]["outcome"][_AGENT_INDEX],
             "reward_components": UserDict(response["rewardComponents"][_AGENT_INDEX]),
         }
@@ -168,15 +191,34 @@ def _make_worker_env(factory: Callable[[], OpenFrontEnv], learner_pid: int) -> O
 
 
 def make_vec_env(
-    config: EnvConfig, num_envs: int, *, learner_handles_sigint: bool = False
+    config: EnvConfig,
+    num_envs: int,
+    *,
+    learner_handles_sigint: bool = False,
+    game_seeds: Sequence[Sequence[int]] | None = None,
+    engine_seed_offset: int = 0,
+    engine_max_ticks: int | None = None,
 ) -> AsyncVectorEnv:
     """Worker i derives its base seed from SeedSequence([config.seed, i]).
 
     Spawn workers so they do not inherit another worker's pipe. If a worker
     exits abruptly, EOF on the bridge's stdin lets Node shut itself down.
+    An explicit engine_max_ticks caps the game independently of tick features.
     """
+    if game_seeds is not None and (
+        len(game_seeds) != num_envs or any(not seeds for seeds in game_seeds)
+    ):
+        raise ValueError("Supply at least one scheduled seed per worker")
     env_fns: list[Callable[[], OpenFrontEnv]] = [
-        partial(OpenFrontEnv, config, i) for i in range(num_envs)
+        partial(
+            OpenFrontEnv,
+            config,
+            i,
+            game_seeds=game_seeds[i] if game_seeds is not None else None,
+            engine_seed_offset=engine_seed_offset,
+            engine_max_ticks=engine_max_ticks,
+        )
+        for i in range(num_envs)
     ]
     if learner_handles_sigint:
         # The trainer finishes and checkpoints its update before closing workers.

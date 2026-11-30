@@ -1,0 +1,173 @@
+"""Check the evaluation CLI, paired games, resume and the CSV contract."""
+
+import os
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import pytest
+from test_train import CONFIGS
+
+import ofrl.train as trainer
+from ofrl.env.openfront import OpenFrontEnv, make_vec_env
+from ofrl.evaluate import _SCHEMA, Condition, _evaluation_env, engine_seed, load_plan
+from ofrl.train_config import load_config
+
+ROOT = CONFIGS.parent
+
+
+@pytest.mark.slow
+def test_evaluator_cli_paired_seeds_greedy_and_resume(
+    tmp_path: Path,
+) -> None:
+    smoke = load_config(CONFIGS / "smoke.toml", ["learner_device=cpu", "snapshot_every_steps=64"])
+    run = trainer.train(smoke, tmp_path)
+    set_config = load_config(
+        CONFIGS / "smoke.toml",
+        ["learner_device=cpu", "model.encoder=deepsets", "env.max_ticks=null"],
+    )
+    set_run = trainer.train(set_config, tmp_path)
+    plan = tmp_path / "tiny.toml"
+    plan.write_text(
+        f"""
+checkpoints = [
+  "runs/{run.name}/checkpoint.pt",
+  "runs/{run.name}/snapshots/checkpoint_0000000128.pt",
+  "runs/{set_run.name}/checkpoint.pt",
+]
+base_seed = 19
+games = 3
+num_envs = 2
+max_ticks = 110
+csv = "results/tiny.csv"
+action_selection = "greedy"
+
+[[conditions]]
+name = "train"
+
+[[conditions]]
+name = "more_neighbors"
+set_encoders_only = true
+[conditions.overrides]
+max_neighbors = 128
+"""
+    )
+
+    def evaluate() -> str:
+        return subprocess.check_output(
+            [sys.executable, "-m", "ofrl.evaluate", str(plan)],
+            cwd=tmp_path,
+            text=True,
+            timeout=60,
+            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+        )
+
+    output = evaluate()
+    assert output.count("requires a set encoder") == 2
+    csv = tmp_path / "results/tiny.csv"
+    frame = pl.read_csv(csv)
+    assert frame.columns == list(_SCHEMA)
+    assert frame.height == 12
+    train = frame.filter(pl.col("condition") == "train")
+    seeds = [engine_seed(19, index) for index in range(3)]
+    for name in train["checkpoint"].unique():
+        assert train.filter(pl.col("checkpoint") == name)["engine_seed"].to_list() == seeds
+    assert (
+        frame.filter(pl.col("condition") == "more_neighbors")["max_neighbors"].to_list()
+        == [128] * 3
+    )
+    assert frame["outcome"].to_list() == ["timeout"] * frame.height
+    assert frame.filter(pl.col("encoder") == "mlp")["max_ticks"].to_list() == [100] * 6
+    assert frame.filter(pl.col("encoder") == "deepsets")["max_ticks"].to_list() == [110] * 6
+    assert frame["ticks_survived"].to_list() == frame["max_ticks"].to_list()
+    assert frame["map"].to_list() == ["plains"] * frame.height
+    assert (frame["raw_return"] - frame["potential_shaping"]).abs().max() == pytest.approx(0.0)
+    identical = train.filter(pl.col("encoder") == "mlp").partition_by("checkpoint")
+    assert (
+        identical[0]
+        .drop("checkpoint", "checkpoint_sha256")
+        .equals(identical[1].drop("checkpoint", "checkpoint_sha256"))
+    )
+
+    training_seeds: set[int] = set()
+    for worker in range(smoke.num_envs):
+        env = OpenFrontEnv(smoke.stage_env(0), worker)
+        try:
+            for _ in range(4):
+                _, info = env.reset()
+                training_seeds.add(int(str(info["engine_seed"])))
+        finally:
+            env.close()
+    assert training_seeds.isdisjoint(seeds)
+
+    parquet = tmp_path / "results/raw/tiny.parquet"
+    original = csv.read_bytes()
+    mtime = parquet.stat().st_mtime_ns
+    evaluate()
+    assert parquet.stat().st_mtime_ns == mtime
+    assert csv.read_bytes() == original
+
+    # Drop a single game and run with a different number of workers.
+    rows = pl.read_parquet(parquet)
+    omitted = rows.row(0, named=True)
+    rows.filter(
+        (pl.col("checkpoint") != omitted["checkpoint"])
+        | (pl.col("condition") != omitted["condition"])
+        | (pl.col("game_index") != omitted["game_index"])
+    ).write_parquet(parquet)
+    plan.write_text(plan.read_text().replace("num_envs = 2", "num_envs = 1"))
+    evaluate()
+    assert csv.read_bytes() == original
+
+
+@pytest.mark.slow
+def test_engine_only_evaluation_cap_preserves_training_observations() -> None:
+    config = load_config(CONFIGS / "smoke.toml", ["env.max_ticks=null", "env.ticks_per_step=1"])
+    eval_config = _evaluation_env(config, 0, Condition(name="train"))
+    assert eval_config.max_ticks is None
+    cap = 256
+    action = np.zeros(3, dtype=np.int64)
+
+    with closing(OpenFrontEnv(config.stage_env(0))) as training:
+        expected, training_info = training.reset()
+        seed = int(str(training_info["engine_seed"]))
+        with closing(
+            make_vec_env(eval_config, 1, game_seeds=[[seed]], engine_max_ticks=cap)
+        ) as evaluation:
+            actual_batch, info = evaluation.reset()
+            assert info["engine_seed"][0] == seed
+            for key, array in expected.items():
+                np.testing.assert_array_equal(actual_batch[key][0], array)
+
+            for step in range(1, cap + 1):
+                expected, _, terminated, truncated, _ = training.step(action)
+                assert not (terminated or truncated)
+                actual_batch, _, eval_terminated, eval_truncated, info = evaluation.step(
+                    action[None, :]
+                )
+                assert not eval_terminated[0]
+                assert bool(eval_truncated[0]) == (step == cap)
+                actual = (
+                    info["final_obs"][0]
+                    if eval_truncated[0]
+                    else {key: batch[0] for key, batch in actual_batch.items()}
+                )
+                for key, array in expected.items():
+                    np.testing.assert_array_equal(actual[key], array)
+            assert info["final_info"]["outcome"][0] == "timeout"
+
+
+def test_phase_b_plan_loads() -> None:
+    plan = load_plan(ROOT / "plans/eval_phase_b.toml")
+    assert plan.games == 200
+    assert [condition.name for condition in plan.conditions] == [
+        "train",
+        "shuffled",
+        "hard",
+        "unseen_pangaea",
+        "unseen_oceania",
+        "more_neighbors",
+    ]

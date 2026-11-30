@@ -1,5 +1,7 @@
 """Categorical actions with explicit support masks."""
 
+from collections.abc import Sequence
+
 import torch
 from torch import Tensor
 
@@ -16,7 +18,14 @@ class MaskedCategorical:
         self.log_probs = logits.log_softmax(dim=-1)
         self.probs = self.log_probs.exp()
 
-    def sample(self) -> Tensor:
+    def sample(self, generators: Sequence[torch.Generator] | None = None) -> Tensor:
+        if generators is not None:
+            return torch.cat(
+                [
+                    torch.multinomial(row, 1, generator=generator)
+                    for row, generator in zip(self.probs, generators, strict=True)
+                ]
+            )
         return torch.multinomial(self.probs, 1).squeeze(-1)
 
     def log_prob(self, action: Tensor) -> Tensor:

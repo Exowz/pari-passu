@@ -1,0 +1,79 @@
+# Fair-view learning curves. Run from the repository root.
+
+[[jobs]]
+config = "configs/mlp_arbitrary.toml"
+seeds = [0, 1, 2, 3, 4]
+name = "{config_stem}_seed{seed}"
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+[jobs.overrides.env]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[jobs]]
+config = "configs/mlp_sorted.toml"
+seeds = [0, 1, 2, 3, 4]
+name = "{config_stem}_seed{seed}"
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+[jobs.overrides.env]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[jobs]]
+config = "configs/mlp_shuffled.toml"
+seeds = [0, 1, 2, 3, 4]
+name = "{config_stem}_seed{seed}"
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+[jobs.overrides.env]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[jobs]]
+config = "configs/deepsets.toml"
+seeds = [0, 1, 2, 3, 4]
+name = "{config_stem}_seed{seed}"
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+[jobs.overrides.env]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[jobs]]
+config = "configs/glpe.toml"
+seeds = [0, 1, 2, 3, 4]
+name = "{config_stem}_seed{seed}"
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+[jobs.overrides.env]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[jobs]]
+config = "configs/attention.toml"
+seeds = [0, 1, 2, 3, 4]
+name = "{config_stem}_seed{seed}"
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+[jobs.overrides.env]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11

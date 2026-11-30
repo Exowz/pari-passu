@@ -50,3 +50,12 @@ train config="configs/baseline_mlp_sorted.toml" *args:
 # Compare the complete policies against the default MLP parameter budget
 params:
     uv run python scripts/param_table.py
+
+# Run a local experiment queue or inspect its progress
+[positional-arguments]
+queue plan="plans/phase_a.toml" *args:
+    queue_plan={{quote(plan)}}; shift; uv run python -m ofrl.queue "${queue_plan#plan=}" "$@"
+
+# Evaluate checkpoints on a fixed set of paired games
+evaluate plan="plans/eval_phase_b.toml":
+    eval_plan={{quote(plan)}}; uv run python -m ofrl.evaluate "${eval_plan#plan=}"
