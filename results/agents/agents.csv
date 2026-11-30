@@ -1,0 +1,10 @@
+agent,variant,run_name,training_seed,train_win_rate,train_peak_territory,sha256
+results/agents/attention.pt,attention,attention_seed3,3,0.39,0.5374,2d57e309e113abb74759107cf6e2bdf8c521ffc4f65c7701a7096e173e353059
+results/agents/attention_full.pt,attention_full,attention_full_seed2,2,0.365,0.5405,210d003a5717376802f89c191c7e0553e7b99337b66a5e85a048f8e45289e02a
+results/agents/deepsets.pt,deepsets,deepsets_seed2,2,0.415,0.5408,5f34a6d6e582214b09b0f1d66ec6cf76f3646594445803b32669e524b55fab5b
+results/agents/deepsets_full.pt,deepsets_full,deepsets_full_seed0,0,0.42,0.5361,c4b199c0c13b8c62972416ee74300c0b86361b928a3aca7320b2b919866f2663
+results/agents/glpe.pt,glpe,glpe_seed1,1,0.465,0.5758,f8bfce6947f2f502ce1aec567b971f59759e6a14e3660b66a7b47d379335ad8b
+results/agents/glpe_full.pt,glpe_full,glpe_full_seed3,3,0.405,0.534,2f4a785d693ac14d4edbcbdd0b965aae4752538743088bd021f2c49bd007dba5
+results/agents/mlp_arbitrary.pt,mlp_arbitrary,mlp_arbitrary_seed4,4,0.04,0.249,273c9275a5d3e8523b1bb143b9a43fc3c4f9a40e0b17e4bca4f171f1ca0f099a
+results/agents/mlp_shuffled.pt,mlp_shuffled,mlp_shuffled_seed0,0,0.12,0.33,2bd6f26f8be489354071cfb4c2e1c375562f8e17c62e565b035076effa45995f
+results/agents/mlp_sorted.pt,mlp_sorted,mlp_sorted_seed0,0,0.28,0.4592,fb74610cbcb1a716111005f2bf5bf74da873d8a68ee4f90f513527c8b523656a
