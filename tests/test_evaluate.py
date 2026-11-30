@@ -245,3 +245,16 @@ def test_phase_c_plan_loads() -> None:
         "impossible",
     ]
     assert plan.queue_plan == [Path("plans/phase_c_train.toml")]
+
+
+def test_phase_c_order_plan_pairs_with_phase_c_plan() -> None:
+    order = load_plan(ROOT / "plans/eval_phase_c_order.toml")
+    phase_c = load_plan(ROOT / "plans/eval_phase_c.toml")
+    assert [condition.overrides for condition in order.conditions] == [
+        {"difficulty": difficulty, "neighbor_order": neighbor_order}
+        for difficulty in ("Medium", "Hard")
+        for neighbor_order in ("shuffled", "arbitrary")
+    ]
+    assert order.csv != phase_c.csv
+    for field in ("base_seed", "games", "max_ticks", "action_selection", "queue_plan"):
+        assert getattr(order, field) == getattr(phase_c, field)

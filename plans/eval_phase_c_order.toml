@@ -1,0 +1,36 @@
+# Phase C order test: every curriculum run at Medium and Hard with its neighbours shuffled or put
+# in an arbitrary fixed order. Same base seed as plans/eval_phase_c.toml, so games pair with that
+# plan's `medium` and `hard` games by engine seed. An order-free network should play the same as
+# there; the sorted MLP shows how much of its result depends on the order it was trained on.
+queue_plan = ["plans/phase_c_train.toml"]
+checkpoints = ["runs/*/checkpoint.pt"]
+csv = "results/evaluation_phase_c_order.csv"
+base_seed = 317
+games = 200
+num_envs = 16
+max_ticks = 6_000
+action_selection = "sample"
+
+[[conditions]]
+name = "medium_shuffled"
+[conditions.overrides]
+difficulty = "Medium"
+neighbor_order = "shuffled"
+
+[[conditions]]
+name = "medium_arbitrary"
+[conditions.overrides]
+difficulty = "Medium"
+neighbor_order = "arbitrary"
+
+[[conditions]]
+name = "hard_shuffled"
+[conditions.overrides]
+difficulty = "Hard"
+neighbor_order = "shuffled"
+
+[[conditions]]
+name = "hard_arbitrary"
+[conditions.overrides]
+difficulty = "Hard"
+neighbor_order = "arbitrary"

@@ -118,6 +118,11 @@ def main() -> None:
     parser.add_argument("plan", type=Path)
     parser.add_argument("--out", type=Path, default=ROOT / "results")
     parser.add_argument("--prefix", default=None)
+    parser.add_argument(
+        "--opponents",
+        default="Medium bots",
+        help="figure title, for example 'Easy, then Medium, then Hard bots' for a curriculum",
+    )
     args = parser.parse_args()
     prefix = args.prefix or args.plan.stem
 
@@ -159,7 +164,7 @@ def main() -> None:
         band = [interval(c.filter(pl.col("steps") == s)["win_rate"].to_numpy()) for s in x]
         mean = np.array([b[0] for b in band])
         half = np.array([b[1] for b in band])
-        style = "--" if variant.startswith("mlp") else "-"
+        style = "--" if "mlp" in variant else "-"
         (line,) = axis.plot(x / 1e6, 100 * mean, style, label=variant)
         axis.fill_between(
             x / 1e6,
@@ -172,7 +177,7 @@ def main() -> None:
     axis.set(
         xlabel="Training steps (millions)",
         ylabel="Win rate (%)",
-        title=f"Win rate against Medium bots, mean of {seeds['seed'].n_unique()} seeds, "
+        title=f"Win rate against {args.opponents}, mean of {seeds['seed'].n_unique()} seeds, "
         f"{CONFIDENCE:.0%} interval",
     )
     axis.grid(alpha=0.3)
