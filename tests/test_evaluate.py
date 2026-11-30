@@ -9,11 +9,18 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import pytest
+from gymnasium.vector import AutoresetMode, SyncVectorEnv
 from test_train import CONFIGS
 
+import ofrl.evaluate as evaluator
 import ofrl.train as trainer
+from ofrl.agents.policy import OpenFrontPolicy
+from ofrl.env.bridge import Bridge, GameResponse, ResetConfig
+from ofrl.env.config import EnvConfig
+from ofrl.env.features import ObservationArrays
 from ofrl.env.openfront import OpenFrontEnv, make_vec_env
 from ofrl.evaluate import (
+    _NUKE_COLUMNS,
     _SCHEMA,
     Condition,
     EvaluationPlan,
@@ -80,6 +87,8 @@ max_neighbors = 128
     frame = pl.read_csv(csv)
     assert frame.columns == list(_SCHEMA)
     assert frame.height == 12
+    assert frame.select(_NUKE_COLUMNS.keys()).dtypes == [pl.Int64] * 5
+    assert frame.select(_NUKE_COLUMNS.keys()).row(0) == (0, 0, 0, 0, 0)
     assert frame["observation"].to_list() == ["fair"] * 12
     train = frame.filter(pl.col("condition") == "train")
     seeds = [engine_seed(19, index) for index in range(3)]
@@ -120,21 +129,30 @@ max_neighbors = 128
     assert parquet.stat().st_mtime_ns == mtime
     assert csv.read_bytes() == original
 
-    # Resume a pre-observation Parquet with a missing game and a different worker count.
+    # Resume older results with a missing game and a different worker count.
     rows = pl.read_parquet(parquet)
     omitted = rows.row(0, named=True)
     rows.filter(
         (pl.col("checkpoint") != omitted["checkpoint"])
         | (pl.col("condition") != omitted["condition"])
         | (pl.col("game_index") != omitted["game_index"])
-    ).drop("observation").write_parquet(parquet)
+    ).drop("observation", *_NUKE_COLUMNS).write_parquet(parquet)
     plan.write_text(plan.read_text().replace("num_envs = 2", "num_envs = 1"))
     evaluate()
-    assert csv.read_bytes() == original
+    resumed = pl.read_parquet(parquet)
+    assert resumed.select(_NUKE_COLUMNS.keys()).dtypes == [pl.Int64] * 5
+    assert resumed.select(_NUKE_COLUMNS.keys()).row(resumed.height - 1) == tuple(
+        omitted[name] for name in _NUKE_COLUMNS
+    )
+    assert all(resumed[name].null_count() == rows.height - 1 for name in _NUKE_COLUMNS)
     assert (
-        pl.read_parquet(parquet)
+        resumed.drop(*_NUKE_COLUMNS)
         .sort("checkpoint", "checkpoint_sha256", "condition", "game_index")
-        .equals(rows.sort("checkpoint", "checkpoint_sha256", "condition", "game_index"))
+        .equals(
+            rows.drop(*_NUKE_COLUMNS).sort(
+                "checkpoint", "checkpoint_sha256", "condition", "game_index"
+            )
+        )
     )
 
 
@@ -173,6 +191,99 @@ def test_engine_only_evaluation_cap_preserves_training_observations() -> None:
                 for key, array in expected.items():
                     np.testing.assert_array_equal(actual[key], array)
             assert info["final_info"]["outcome"][0] == "timeout"
+
+
+@pytest.mark.slow
+def test_training_engine_cap_preserves_tick_feature() -> None:
+    config = load_config(CONFIGS / "smoke.toml", ["env.max_ticks=null", "env.ticks_per_step=1"])
+    cap = 24
+    capped = config.model_copy(update={"engine_max_ticks": cap, "num_envs": 1})
+    action = np.zeros(3, dtype=np.int64)
+    with closing(OpenFrontEnv(config.stage_env(0))) as training:
+        expected, training_info = training.reset()
+    with closing(trainer._make_env(capped, 0, 0)) as training:
+        actual_batch, info = training.reset()
+        assert info["engine_seed"][0] == training_info["engine_seed"]
+        for key, array in expected.items():
+            np.testing.assert_array_equal(actual_batch[key][0], array)
+        for step in range(1, cap + 1):
+            actual_batch, _, terminated, truncated, info = training.step(action[None, :])
+            assert not terminated[0]
+            assert bool(truncated[0]) == (step == cap)
+            actual = (
+                info["final_obs"][0]
+                if truncated[0]
+                else {key: batch[0] for key, batch in actual_batch.items()}
+            )
+            assert actual["self"][26] == pytest.approx(step / (step + 1000))
+        assert info["final_info"]["episode_stats"][0]["ticksSurvived"] == cap
+
+
+@pytest.mark.slow
+def test_fair_evaluation_counts_inbound_nuke(monkeypatch: pytest.MonkeyPatch) -> None:
+    class NukeBridge(Bridge):
+        def reset(self, config: ResetConfig) -> GameResponse:
+            return super().reset({**config, "testNuke": {"nation": 0, "type": "atomBomb"}})
+
+    class NukeEnv(OpenFrontEnv):
+        def reset(
+            self, *, seed: int | None = None, options: dict[str, object] | None = None
+        ) -> tuple[ObservationArrays, dict[str, object]]:
+            if self._bridge is None:
+                self._bridge = NukeBridge(_test_nuke=True)
+            return super().reset(seed=seed, options=options)
+
+    def test_env(
+        config: EnvConfig,
+        workers: int,
+        *,
+        learner_handles_sigint: bool,
+        game_seeds: list[list[int]],
+        engine_max_ticks: int,
+        collect_nuke_metrics: bool,
+    ) -> SyncVectorEnv:
+        assert workers == 1 and learner_handles_sigint
+        return SyncVectorEnv(
+            [
+                lambda: NukeEnv(
+                    config,
+                    game_seeds=game_seeds[0],
+                    engine_max_ticks=engine_max_ticks,
+                    collect_nuke_metrics=collect_nuke_metrics,
+                )
+            ],
+            autoreset_mode=AutoresetMode.SAME_STEP,
+        )
+
+    monkeypatch.setattr(evaluator, "make_vec_env", test_env)
+    config = load_config(
+        CONFIGS / "smoke.toml",
+        [
+            "env.maps=['big_plains']",
+            "env.num_nations=1",
+            "env.num_tribes=0",
+            "env.ticks_per_step=2",
+        ],
+    )
+    policy = trainer.make_policy(config)
+    assert isinstance(policy, OpenFrontPolicy)
+    env = config.stage_env(0)
+    assert env.observation == "fair"
+    plan = EvaluationPlan(
+        checkpoints=["unused.pt"],
+        conditions=[Condition(name="train")],
+        csv=Path("unused.csv"),
+        base_seed=0,
+        games=1,
+        num_envs=1,
+        action_selection="greedy",
+    )
+    [rows] = evaluator._games(policy, {}, env, plan, [0], [False], engine_max_ticks=120)
+    [row] = rows
+    assert row["nuke_warning_steps"] > 0
+    assert row["max_inbound_nukes"] == 1
+    assert row["max_neighbor_silo_level"] == 1
+    assert row["silos_built"] == row["sam_launchers_built"] == 0
 
 
 def test_phase_b_plan_loads() -> None:

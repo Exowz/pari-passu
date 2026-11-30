@@ -22,7 +22,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from ofrl.train import _interrupt_flag
-from ofrl.train_config import TrainConfig, load_config
+from ofrl.train_config import TrainConfig, _override_items, load_config
 
 type Status = Literal["running", "completed", "interrupted", "failed"]
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
@@ -51,27 +51,47 @@ class Job:
         return self.config.run_name
 
 
+def _format_template(template: str, fields: dict[str, str | int]) -> str:
+    for _, field, _, _ in Formatter().parse(template):
+        if field is not None and field not in fields:
+            raise ValueError(f"Unknown template field {field!r}")
+    try:
+        return template.format_map(fields)
+    except (KeyError, IndexError) as exc:
+        raise ValueError(f"Unknown template field {exc}") from exc
+
+
+def _format_override(value: Any, fields: dict[str, str | int]) -> Any:
+    if isinstance(value, str):
+        return _format_template(value, fields)
+    if isinstance(value, list):
+        return [_format_override(item, fields) for item in value]
+    if isinstance(value, dict):
+        return {key: _format_override(item, fields) for key, item in value.items()}
+    return value
+
+
 def load_plan(path: Path, root: Path) -> list[Job]:
     with path.open("rb") as file:
         plan = QueuePlan.model_validate(tomllib.load(file))
     jobs: dict[str, Job] = {}
     for entry in plan.jobs:
-        base = load_config(root / entry.config, entry.overrides)
-        for _, field, _, _ in Formatter().parse(entry.name):
-            if field is not None and field not in {"config_stem", "seed"}:
-                raise ValueError(f"Unknown run name template field {field!r}")
+        items = list(_override_items(entry.overrides))
         for seed in entry.seeds:
-            name = entry.name.format(config_stem=entry.config.stem, seed=seed)
+            fields: dict[str, str | int] = {"config_stem": entry.config.stem, "seed": seed}
+            name = _format_template(entry.name, fields)
             if not _SAFE_NAME.fullmatch(name) or name in jobs:
                 raise ValueError(f"Invalid or duplicate run name {name!r}")
-            config = TrainConfig.model_validate(
-                {**base.model_dump(), "seed": seed, "run_name": name}
-            )
+            overrides = {key: _format_override(value, fields) for key, value in items}
+            config = load_config(root / entry.config, {**overrides, "seed": seed, "run_name": name})
             resolved = config.model_dump(mode="json")
             # Preserve the manifest identity of jobs queued before observation modes.
             env = resolved["env"]
             if isinstance(env, dict) and env["observation"] == "fair":
                 del env["observation"]
+            for field in ("init_from", "engine_max_ticks"):
+                if resolved[field] is None:
+                    del resolved[field]
             canonical = json.dumps(resolved, sort_keys=True)
             jobs[name] = Job(config, hashlib.sha256(canonical.encode()).hexdigest())
     return list(jobs.values())
@@ -111,6 +131,7 @@ class Manifest:
         self.runs = root / "runs"
         self.path = self.runs / "queue.jsonl"
         self.latest: dict[str, Event] = {}
+        self.completed: dict[str, Event] = {}
         if self.path.exists():
             # A crash can leave a partial final line. The previous event still
             # describes the last durable attempt.
@@ -123,14 +144,19 @@ class Manifest:
                         file.truncate(len(data) - len(partial))
             for line in lines:
                 event = Event(**json.loads(line))
-                self.latest[event.run_name] = event
+                self._index(event)
 
     def record(self, event: Event) -> None:
         with self.path.open("a", encoding="utf-8") as file:
             file.write(json.dumps(asdict(event)) + "\n")
             file.flush()
             os.fsync(file.fileno())
+        self._index(event)
+
+    def _index(self, event: Event) -> None:
         self.latest[event.run_name] = event
+        if event.status == "completed":
+            self.completed[event.run_name] = event
 
     def attempt_dir(self, attempt: str) -> Path:
         return self.runs / ".queue" / attempt

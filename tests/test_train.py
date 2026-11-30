@@ -32,11 +32,20 @@ def test_openfront_trainer_and_resume(tmp_path: Path, monkeypatch: pytest.Monkey
             super().close_extras(timeout=timeout, terminate=terminate)
 
     def make_vec_env(
-        config: EnvConfig, num_envs: int, *, learner_handles_sigint: bool = False
+        config: EnvConfig,
+        num_envs: int,
+        *,
+        learner_handles_sigint: bool = False,
+        engine_seed_offset: int = 0,
+        engine_max_ticks: int | None = None,
     ) -> AsyncVectorEnv:
         monkeypatch.setattr(openfront, "AsyncVectorEnv", ObservedVectorEnv)
         return openfront.make_vec_env(
-            config, num_envs, learner_handles_sigint=learner_handles_sigint
+            config,
+            num_envs,
+            learner_handles_sigint=learner_handles_sigint,
+            engine_seed_offset=engine_seed_offset,
+            engine_max_ticks=engine_max_ticks,
         )
 
     monkeypatch.setattr(openfront, "OpenFrontEnv", _PidOpenFrontEnv)
