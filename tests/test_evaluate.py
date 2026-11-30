@@ -185,6 +185,18 @@ def test_phase_b_plan_loads() -> None:
     assert plan.queue_plan == [Path("plans/phase_a.toml"), Path("plans/phase_b_train.toml")]
 
 
+def test_order_plan_pairs_with_phase_b_plan() -> None:
+    order = load_plan(ROOT / "plans/eval_order.toml")
+    phase_b = load_plan(ROOT / "plans/eval_phase_b.toml")
+    assert [condition.overrides for condition in order.conditions] == [
+        {"neighbor_order": "arbitrary"},
+        {"neighbor_order": "sorted"},
+    ]
+    assert order.csv != phase_b.csv
+    for field in ("base_seed", "games", "max_ticks", "action_selection", "queue_plan"):
+        assert getattr(order, field) == getattr(phase_b, field)
+
+
 def test_queue_plans_select_completed_runs_from_every_plan(tmp_path: Path) -> None:
     (tmp_path / "smoke.toml").write_text((CONFIGS / "smoke.toml").read_text())
     for plan_name, stem in (("a.toml", "alpha"), ("b.toml", "beta")):

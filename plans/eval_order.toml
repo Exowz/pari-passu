@@ -1,0 +1,23 @@
+# Test every network on the neighbour orders it was not trained on.
+# The `train` condition of plans/eval_phase_b.toml gives each network's own order; this plan adds the
+# other two. Same base seed, so games pair with that plan's games by engine seed.
+# Truncation keeps the same neighbours in every order (it happens in bridge order before permuting),
+# so an order-free network should play the same games here as in its `train` condition.
+queue_plan = ["plans/phase_a.toml", "plans/phase_b_train.toml"]
+checkpoints = ["runs/*/checkpoint.pt"]
+csv = "results/evaluation_order.csv"
+base_seed = 317
+games = 200
+num_envs = 16
+max_ticks = 6_000
+action_selection = "sample"
+
+[[conditions]]
+name = "arbitrary_order"
+[conditions.overrides]
+neighbor_order = "arbitrary"
+
+[[conditions]]
+name = "sorted_order"
+[conditions.overrides]
+neighbor_order = "sorted"
