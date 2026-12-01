@@ -12,6 +12,8 @@ type NeighborOrder = Literal["sorted", "arbitrary", "shuffled"]
 type Difficulty = Literal["Easy", "Medium", "Hard", "Impossible"]
 
 MapName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+# A checkpoint file, a snapshot directory, a run name, or "self".
+CheckpointRef = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class RewardConfig(BaseModel):
@@ -31,6 +33,15 @@ class RewardConfig(BaseModel):
         }
 
 
+class SelfPlayConfig(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    opponents: int = Field(ge=1)
+    pool: CheckpointRef | tuple[CheckpointRef, ...]
+    latest_share: float = Field(default=0.5, ge=0, le=1)
+    refresh_games: int = Field(default=4, ge=1)
+
+
 class EnvConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -46,3 +57,4 @@ class EnvConfig(BaseModel):
     neighbor_order: NeighborOrder = "sorted"
     seed: int = Field(default=0, ge=0)
     record_dir: Path | None = None
+    self_play: SelfPlayConfig | None = None

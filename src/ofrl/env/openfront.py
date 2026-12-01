@@ -5,7 +5,8 @@ import signal
 from collections import UserDict
 from collections.abc import Callable, Sequence
 from functools import partial
-from typing import cast
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
 
 import gymnasium as gym
 import numpy as np
@@ -27,6 +28,9 @@ from ofrl.env.features import (
     order_neighbors,
 )
 
+if TYPE_CHECKING:
+    from ofrl.env.self_play import OpponentPool
+
 _AGENT_INDEX = 0
 EVALUATION_SEED_MIN = 2**52
 
@@ -41,7 +45,7 @@ def _nuke_metrics(raw: Observation) -> tuple[int, int]:
 
 
 class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
-    """A single learner playing against the headless engine's built-in bots."""
+    """One learner playing against built-in bots and optional frozen opponents."""
 
     def __init__(
         self,
@@ -52,11 +56,17 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
         engine_seed_offset: int = 0,
         engine_max_ticks: int | None = None,
         collect_nuke_metrics: bool = False,
+        self_play_initial: Path | None = None,
+        game_indices: Sequence[int] | None = None,
     ) -> None:
         self.config = config
         self._collect_nuke_metrics = collect_nuke_metrics
         self.env_index = env_index
         self._game_seeds = game_seeds
+        self._game_indices = game_indices
+        self._self_play_initial = self_play_initial
+        self._opponents: OpponentPool | None = None
+        self._response: GameResponse | None = None
         self._engine_seed_offset = engine_seed_offset
         self._engine_max_ticks = config.max_ticks if engine_max_ticks is None else engine_max_ticks
         self.action_space = spaces.MultiDiscrete(
@@ -100,6 +110,7 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
         else:
             super().reset()
         self._raw_obs = None
+        self._response = None
         # Use an independent 32-bit engine seed for each game. Explicit Gym
         # reseeding restarts the sequence, while replay filenames stay unique.
         game_seed = np.random.SeedSequence(self._base_seed, spawn_key=(self._game_number,))
@@ -112,9 +123,26 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
             game_seed = np.random.SeedSequence(engine_seed)
             map_rng = np.random.default_rng(game_seed)
         config = self.config
+        order_seed = game_seed.spawn(1)[0]
+        if config.self_play is not None:
+            if self._opponents is None:
+                import torch
+
+                from ofrl.env.self_play import OpponentPool
+
+                torch.set_num_threads(1)
+                self._opponents = OpponentPool(
+                    config.self_play, self._self_play_initial, paired=self._game_indices is not None
+                )
+            paired_index = None
+            if self._game_indices is not None:
+                paired_index = self._game_indices[
+                    min(self._game_number, len(self._game_indices) - 1)
+                ]
+            self._opponents.reset(game_seed.spawn(1)[0], paired_index)
         request: ResetConfig = {
             "map": config.maps[map_rng.integers(len(config.maps))],
-            "numAgents": 1,
+            "numAgents": 1 + (config.self_play.opponents if config.self_play is not None else 0),
             "numNations": config.num_nations,
             "numTribes": config.num_tribes,
             "difficulty": config.difficulty,
@@ -131,9 +159,11 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
         if self._bridge is None:
             self._bridge = Bridge()
         response = self._bridge.reset(request)
+        if self._opponents is not None:
+            self._opponents.start(response["obs"][1:])
         self._game_number += 1
         # Keep map draws independent of how many times neighbours were permuted.
-        self._order_rng = np.random.default_rng(game_seed.spawn(1)[0])
+        self._order_rng = np.random.default_rng(order_seed)
         if config.neighbor_order == "arbitrary":
             self._player_ranks = {
                 player["id"]: self._order_rng.random()
@@ -144,6 +174,8 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
         return obs, info
 
     def _observe(self, response: GameResponse) -> tuple[ObservationArrays, dict[str, object]]:
+        if self._opponents is not None:
+            self._response = response
         raw = response["obs"][_AGENT_INDEX]
         config = self.config
         assert self._order_rng is not None
@@ -179,7 +211,11 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
             max_neighbors=self.config.max_neighbors,
             info=flags,
         )
-        response = self._bridge.step([decoded], self.config.ticks_per_step)
+        actions = [decoded]
+        if self._opponents is not None:
+            assert self._response is not None
+            actions.extend(self._opponents.actions(self._response))
+        response = self._bridge.step(actions, self.config.ticks_per_step)
         obs, info = self._observe(response)
         info.update(flags)
         # Gym batches UserDict as one object, preserving nullable or mixed numeric fields.
@@ -190,10 +226,17 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
         truncated = response["truncated"][_AGENT_INDEX]
         if terminated or truncated:
             self._raw_obs = None
+            if self._opponents is not None:
+                info["opponent_checkpoints"] = tuple(
+                    {"path": str(opponent.path), "steps": opponent.frozen.steps}
+                    for opponent in self._opponents.lineup
+                )
+                info["agent_outcomes"] = tuple(response["gameInfo"]["outcome"])
         return obs, response["rewards"][_AGENT_INDEX], terminated, truncated, info
 
     def close(self) -> None:
         self._raw_obs = None
+        self._response = None
         if self._bridge is not None:
             self._bridge.close()
             self._bridge = None
@@ -214,6 +257,8 @@ def make_vec_env(
     engine_seed_offset: int = 0,
     engine_max_ticks: int | None = None,
     collect_nuke_metrics: bool = False,
+    self_play_initial: Path | None = None,
+    game_indices: Sequence[Sequence[int]] | None = None,
 ) -> AsyncVectorEnv:
     """Worker i derives its base seed from SeedSequence([config.seed, i]).
 
@@ -225,6 +270,15 @@ def make_vec_env(
         len(game_seeds) != num_envs or any(not seeds for seeds in game_seeds)
     ):
         raise ValueError("Supply at least one scheduled seed per worker")
+    if game_indices is not None and (
+        game_seeds is None
+        or len(game_indices) != num_envs
+        or any(
+            len(indices) != len(seeds)
+            for indices, seeds in zip(game_indices, game_seeds, strict=True)
+        )
+    ):
+        raise ValueError("Supply a paired game index for every scheduled seed")
     env_fns: list[Callable[[], OpenFrontEnv]] = [
         partial(
             OpenFrontEnv,
@@ -234,6 +288,8 @@ def make_vec_env(
             engine_seed_offset=engine_seed_offset,
             engine_max_ticks=engine_max_ticks,
             collect_nuke_metrics=collect_nuke_metrics,
+            self_play_initial=self_play_initial,
+            game_indices=game_indices[i] if game_indices is not None else None,
         )
         for i in range(num_envs)
     ]

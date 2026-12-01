@@ -53,7 +53,9 @@ def _cartpole() -> gym.Env:
     return gym.make("CartPole-v1")
 
 
-def _make_env(config: TrainConfig, steps: int, stage: int) -> VectorEnv:
+def _make_env(
+    config: TrainConfig, steps: int, stage: int, *, run_dir: Path | None = None
+) -> VectorEnv:
     if config.env == "cartpole":
         return SyncVectorEnv([_cartpole] * config.num_envs, autoreset_mode=AutoresetMode.SAME_STEP)
     env_config = config.stage_env(stage).model_copy(
@@ -68,12 +70,27 @@ def _make_env(config: TrainConfig, steps: int, stage: int) -> VectorEnv:
             env_config = env_config.model_copy(
                 update={"record_dir": env_config.record_dir / f"stage-{stage}-steps-{steps}"}
             )
+    self_play_args = {}
+    if (self_play := env_config.self_play) is not None:
+        assert run_dir is not None
+        root = run_dir.parent.parent
+        pool = self_play.pool
+        if isinstance(pool, str):
+            pool = str(run_dir / "snapshots" if pool == "self" else root / pool)
+        else:
+            pool = tuple(str(root / path) for path in pool)
+        env_config = env_config.model_copy(
+            update={"self_play": self_play.model_copy(update={"pool": pool})}
+        )
+        if config.init_from is not None:
+            self_play_args["self_play_initial"] = _initial_checkpoint_path(config.init_from, root)
     return make_vec_env(
         env_config,
         config.num_envs,
         learner_handles_sigint=True,
         engine_seed_offset=offset,
         engine_max_ticks=config.engine_max_ticks,
+        **self_play_args,
     )
 
 
@@ -140,6 +157,9 @@ class Games:
                 "reward_components": dict(self.components[i]) or None,
                 "episode_stats": episode_stats,
             }
+            if "opponent_checkpoints" in final and final["_opponent_checkpoints"][i]:
+                row["opponent_checkpoints"] = list(final["opponent_checkpoints"][i])
+                row["agent_outcomes"] = list(final["agent_outcomes"][i])
             self.rows.append(row)
             self.recent.append(row)
             self.stage_outcomes.append(outcome)
@@ -440,7 +460,7 @@ def train(
         )
         mlflow.log_param("model_width", width)
 
-        env = _make_env(config, steps, stage)
+        env = _make_env(config, steps, stage, run_dir=run_dir)
         try:
             obs, _ = env.reset(seed=config.seed + steps if config.env == "cartpole" else None)
             observation = tensor_observation(obs)
@@ -566,7 +586,7 @@ def train(
                     mlflow.log_param(f"stage_{stage}_start_steps", steps)
                     env.close()
                     if not interrupted[0]:
-                        env = _make_env(config, steps, stage)
+                        env = _make_env(config, steps, stage, run_dir=run_dir)
                         obs, _ = env.reset()
                         collector = Collector(
                             env,

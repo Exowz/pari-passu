@@ -15,6 +15,10 @@ The Parquet and CSV contain one row per checkpoint, condition and game:
 - game_index, engine_seed: zero-based paired game index and exact bridge reset seed.
 - action_selection: sample or greedy, applied separately at each action head.
 - outcome, win: win/loss/timeout and a boolean for a win.
+- agent_N_outcome: outcome at the learner's final step in self-play. Null means
+  the opponent was still playing when the learner was eliminated.
+- agent_N_checkpoint, agent_N_checkpoint_steps: the frozen checkpoint for each
+  opponent (agent 1 onward).
 - ticks_survived: engine ticks alive.
 - peak_territory_share, final_territory_share: fractions of total map tiles.
 - kills, final_gold: opponents killed and gold at game end.
@@ -45,7 +49,7 @@ from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 import numpy as np
 import polars as pl
@@ -55,11 +59,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from ofrl.agents.normalize import ObservationNormalizer
 from ofrl.agents.policy import OpenFrontPolicy
 from ofrl.agents.ppo import tensor_observation
-from ofrl.env.config import EnvConfig
+from ofrl.env.config import EnvConfig, SelfPlayConfig
 from ofrl.env.openfront import EVALUATION_SEED_MIN, make_vec_env
 from ofrl.queue import Manifest
 from ofrl.queue import load_plan as load_queue_plan
-from ofrl.train import _interrupt_flag, make_policy
+from ofrl.train import _initial_checkpoint_path, _interrupt_flag, make_policy
 from ofrl.train_config import TrainConfig, apply_overrides
 
 # "EVAL", used to derive a stream separate from all training worker streams.
@@ -122,10 +126,26 @@ class Condition(BaseModel):
     overrides: dict[str, Any] = Field(default_factory=dict)
     games: int | None = Field(default=None, gt=0)
     set_encoders_only: bool = False
+    run_names: list[str] | None = Field(default=None, min_length=1)
+    self_play: SelfPlayConfig | None = None
 
     @model_validator(mode="after")
     def validate_overrides(self) -> "Condition":
-        apply_overrides({}, {"env": self.overrides})
+        env = apply_overrides({}, {"env": self.overrides}).env
+        assert isinstance(env, EnvConfig)
+        if env.self_play is not None:
+            if self.self_play is not None:
+                raise ValueError("Set evaluation self_play only once")
+            self.self_play = env.self_play
+            self.overrides = {
+                key: value
+                for key, value in self.overrides.items()
+                if key.partition(".")[0] != "self_play"
+            }
+        if self.self_play is not None and (
+            isinstance(self.self_play.pool, str) or not self.self_play.pool
+        ):
+            raise ValueError("Evaluation self_play requires a nonempty fixed checkpoint list")
         return self
 
 
@@ -195,6 +215,7 @@ def _evaluation_env(config: TrainConfig, stage: int, condition: Condition) -> En
     base = config.stage_env(stage)
     values = {"env": base.model_dump()}
     values["env"]["record_dir"] = None
+    values["env"]["self_play"] = condition.self_play
     changed = apply_overrides(values, {"env": condition.overrides}).env
     assert isinstance(changed, EnvConfig)
     return changed
@@ -239,7 +260,15 @@ class Game:
         stats = final["episode_stats"][worker]
         outcome = final["outcome"][worker]
         builds = stats["successfulBuildCounts"]
+        self_play = {}
+        if "agent_outcomes" in final:
+            for index, result in enumerate(final["agent_outcomes"][worker]):
+                self_play[f"agent_{index}_outcome"] = result
+            for index, opponent in enumerate(final["opponent_checkpoints"][worker], start=1):
+                self_play[f"agent_{index}_checkpoint"] = opponent["path"]
+                self_play[f"agent_{index}_checkpoint_steps"] = opponent["steps"]
         return {
+            **self_play,
             "game_index": self.index,
             "engine_seed": self.engine_seed,
             "map": self.map_name,
@@ -265,6 +294,10 @@ class Game:
         }
 
 
+class PairedGames(TypedDict, total=False):
+    game_indices: list[list[int]]
+
+
 def _games(
     policy: OpenFrontPolicy,
     checkpoint: dict[str, Any],
@@ -278,6 +311,9 @@ def _games(
     workers = min(plan.num_envs, len(indices))
     schedules = [deque(indices[worker::workers]) for worker in range(workers)]
     seeds = [[engine_seed(plan.base_seed, index) for index in lane] for lane in schedules]
+    paired: PairedGames = {}
+    if config.self_play is not None:
+        paired["game_indices"] = [list(lane) for lane in schedules]
     env = make_vec_env(
         config,
         workers,
@@ -285,6 +321,7 @@ def _games(
         game_seeds=seeds,
         engine_max_ticks=engine_max_ticks,
         collect_nuke_metrics=True,
+        **paired,
     )
     generators = [torch.Generator() for _ in schedules]
 
@@ -360,7 +397,19 @@ def _atomic_export(frame: pl.DataFrame, path: Path, *, csv: bool = False) -> Non
 def _evaluate(
     plan: EvaluationPlan, root: Path, parquet: Path, interrupted: list[bool]
 ) -> pl.DataFrame:
-    frame = pl.read_parquet(parquet) if parquet.exists() else pl.DataFrame(schema=_SCHEMA)
+    num_opponents = max(
+        (condition.self_play.opponents for condition in plan.conditions if condition.self_play),
+        default=0,
+    )
+    extra = {}
+    if num_opponents:
+        extra["agent_0_outcome"] = pl.String
+        for index in range(1, num_opponents + 1):
+            extra[f"agent_{index}_outcome"] = pl.String
+            extra[f"agent_{index}_checkpoint"] = pl.String
+            extra[f"agent_{index}_checkpoint_steps"] = pl.Int64
+    schema = {**_SCHEMA, **extra}
+    frame = pl.read_parquet(parquet) if parquet.exists() else pl.DataFrame(schema=schema)
     if "observation" not in frame.columns:
         # Existing results predate human view. Preserve column order for vstack.
         frame = frame.with_columns(pl.lit("fair").alias("observation"))
@@ -368,12 +417,18 @@ def _evaluate(
         frame = frame.with_columns(pl.col("observation").fill_null("fair"))
     frame = frame.with_columns(
         pl.lit(None, dtype=dtype).alias(name)
-        for name, dtype in _NUKE_COLUMNS.items()
+        for name, dtype in {**_NUKE_COLUMNS, **extra}.items()
         if name not in frame.columns
-    ).select(_SCHEMA.keys())
+    ).select(schema.keys())
     settings = plan.model_dump(
         mode="json", exclude={"checkpoints", "queue_plan", "csv", "num_envs"}
     )
+    for condition in settings["conditions"]:
+        for key in ("run_names", "self_play"):
+            if condition[key] is None:
+                del condition[key]
+        if "self_play" in condition:
+            del condition["self_play"]["latest_share"]
     # Results from before the engine-only cap may contain shifted policy inputs.
     settings["engine_only_tick_cap"] = True
     plan_hash = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
@@ -404,6 +459,8 @@ def _evaluate(
         for condition in plan.conditions:
             if interrupted[0]:
                 break
+            if condition.run_names is not None and config.run_name not in condition.run_names:
+                continue
             if condition.set_encoders_only and encoder == "mlp":
                 print(f"Skipping {config.run_name} / {condition.name}: requires a set encoder")
                 continue
@@ -415,6 +472,21 @@ def _evaluate(
             if not indices:
                 continue
             env = _evaluation_env(config, checkpoint.get("stage", 0), condition)
+            if (self_play := env.self_play) is not None:
+                assert isinstance(self_play.pool, tuple)
+                paths = []
+                for entry in self_play.pool:
+                    path = root / Path(entry).expanduser()
+                    if path.is_dir():
+                        raise ValueError(f"Evaluation opponent must be a checkpoint file: {path}")
+                    paths.append(
+                        path.resolve() if path.is_file() else _initial_checkpoint_path(entry, root)
+                    )
+                env = env.model_copy(
+                    update={
+                        "self_play": self_play.model_copy(update={"pool": tuple(map(str, paths))})
+                    }
+                )
             if env.observation != config.env.observation:
                 raise ValueError(f"{condition.name} changes the checkpoint's observation mode")
             engine_max_ticks = env.max_ticks if env.max_ticks is not None else plan.max_ticks
@@ -450,7 +522,7 @@ def _evaluate(
                 engine_max_ticks=engine_max_ticks,
             ):
                 frame.vstack(
-                    pl.DataFrame([{**metadata, **row} for row in rows], schema=_SCHEMA),
+                    pl.DataFrame([{**metadata, **row} for row in rows], schema=schema),
                     in_place=True,
                 )
                 _atomic_export(frame, parquet)

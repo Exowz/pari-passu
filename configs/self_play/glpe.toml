@@ -1,0 +1,13 @@
+# Trial 3, objective 0.43
+env = { maps = ["big_plains"], num_nations = 4, num_tribes = 11, difficulty = "Medium", ticks_per_step = 10, reward_weights = { win = 1.0, death = -1.0, kill = 1.0, territory = 100.0 }, max_neighbors = 16, observation = "fair", neighbor_order = "shuffled", seed = 0, self_play = { opponents = 2, pool = "self" } }
+ppo = { rollout_steps = 256, epochs = 4, minibatches = 8, learning_rate = 0.00016886747974929078, linear_decay = true, gamma = 0.995, gae_lambda = 0.9720232516019328, clip = 0.14943544779947066, value_coef = 0.4926559881510241, clip_value = true, entropy_coef = 0.0001184181766149507, max_grad_norm = 0.6280003295343645, normalize_advantages = true }
+model = { encoder = "glpe", width = "match", init = "torch", hidden_gain = 1.6051205844306693, policy_gain = 0.013728772261412515, value_gain = 0.11171560302509558, glpe_layers = 1, attention_layers = 2, heads = 4 }
+num_envs = 16
+total_steps = 10000000
+seed = 0
+actor_device = "cpu"
+learner_device = "auto"
+run_name = "self_play_glpe"
+normalize_observations = true
+scale_rewards = true
+checkpoint_every = 25

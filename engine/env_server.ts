@@ -1585,7 +1585,9 @@ function stepResponse(
       outcome,
     },
     lastAction: agents.map((agent) => agent.lastAction),
-    ...(gameDone ? { episodeStats: agents.map(getEpisodeStats) } : {}),
+    ...(gameDone || (agents.length > 1 && outcome[0] === "loss")
+      ? { episodeStats: agents.map(getEpisodeStats) }
+      : {}),
   };
 }
 

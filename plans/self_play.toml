@@ -1,0 +1,17 @@
+[[jobs]]
+config = "configs/self_play/glpe.toml"
+seeds = [0, 1, 2, 3, 4]
+name = "self_play_glpe_seed{seed}"
+[jobs.overrides]
+init_from = "tuned_glpe_seed{seed}"
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+
+[[jobs]]
+config = "configs/self_play/mlp_sorted.toml"
+seeds = [0, 1, 2, 3, 4]
+name = "self_play_mlp_sorted_seed{seed}"
+[jobs.overrides]
+init_from = "tuned_mlp_sorted_seed{seed}"
+total_steps = 2_000_000
+snapshot_every_steps = 250_000

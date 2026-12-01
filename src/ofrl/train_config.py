@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ofrl.agents.model_config import ModelConfig
 from ofrl.agents.ppo import PPOConfig
-from ofrl.env.config import Difficulty, EnvConfig
+from ofrl.env.config import Difficulty, EnvConfig, SelfPlayConfig
 
 
 class CurriculumStage(BaseModel):
@@ -19,6 +19,7 @@ class CurriculumStage(BaseModel):
     difficulty: Difficulty
     num_nations: int | None = Field(default=None, ge=0)
     num_tribes: int | None = Field(default=None, ge=0)
+    self_play: SelfPlayConfig | None = None
     until_steps: int | None = Field(default=None, gt=0)
     promote_at: float | None = Field(default=None, ge=0, le=1)
     window: int = Field(default=500, gt=0)
@@ -113,11 +114,12 @@ class TrainConfig(BaseModel):
             return self.env
         stage = self.curriculum[index]
         # Omitted opponent counts use the base environment settings.
-        return self.env.model_copy(
-            update=stage.model_dump(
-                include={"difficulty", "num_nations", "num_tribes"}, exclude_none=True
-            )
+        overrides = stage.model_dump(
+            include={"difficulty", "num_nations", "num_tribes"}, exclude_none=True
         )
+        if stage.self_play is not None:
+            overrides["self_play"] = stage.self_play
+        return self.env.model_copy(update=overrides)
 
     @property
     def batch_size(self) -> int:

@@ -1,0 +1,139 @@
+# Use the Phase B paired seeds and tick cap for the nation and head-to-head games.
+queue_plan = ["plans/phase_a_tuned.toml", "plans/self_play.toml"]
+checkpoints = ["runs/*/checkpoint.pt"]
+csv = "results/eval_self_play.csv"
+base_seed = 317
+games = 200
+num_envs = 16
+max_ticks = 6_000
+action_selection = "sample"
+
+[[conditions]]
+name = "medium_nations"
+run_names = [
+  "tuned_glpe_seed0",
+  "self_play_glpe_seed0",
+  "tuned_mlp_sorted_seed0",
+  "self_play_mlp_sorted_seed0",
+  "tuned_glpe_seed1",
+  "self_play_glpe_seed1",
+  "tuned_mlp_sorted_seed1",
+  "self_play_mlp_sorted_seed1",
+  "tuned_glpe_seed2",
+  "self_play_glpe_seed2",
+  "tuned_mlp_sorted_seed2",
+  "self_play_mlp_sorted_seed2",
+  "tuned_glpe_seed3",
+  "self_play_glpe_seed3",
+  "tuned_mlp_sorted_seed3",
+  "self_play_mlp_sorted_seed3",
+  "tuned_glpe_seed4",
+  "self_play_glpe_seed4",
+  "tuned_mlp_sorted_seed4",
+  "self_play_mlp_sorted_seed4",
+]
+[conditions.overrides]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[conditions]]
+name = "vs_starting_glpe_seed0"
+run_names = ["self_play_glpe_seed0"]
+self_play = { opponents = 1, pool = ["tuned_glpe_seed0"] }
+[conditions.overrides]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[conditions]]
+name = "vs_self_play_mlp_sorted_seed0"
+run_names = ["self_play_glpe_seed0"]
+self_play = { opponents = 1, pool = ["self_play_mlp_sorted_seed0"] }
+[conditions.overrides]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[conditions]]
+name = "vs_starting_glpe_seed1"
+run_names = ["self_play_glpe_seed1"]
+self_play = { opponents = 1, pool = ["tuned_glpe_seed1"] }
+[conditions.overrides]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[conditions]]
+name = "vs_self_play_mlp_sorted_seed1"
+run_names = ["self_play_glpe_seed1"]
+self_play = { opponents = 1, pool = ["self_play_mlp_sorted_seed1"] }
+[conditions.overrides]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[conditions]]
+name = "vs_starting_glpe_seed2"
+run_names = ["self_play_glpe_seed2"]
+self_play = { opponents = 1, pool = ["tuned_glpe_seed2"] }
+[conditions.overrides]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[conditions]]
+name = "vs_self_play_mlp_sorted_seed2"
+run_names = ["self_play_glpe_seed2"]
+self_play = { opponents = 1, pool = ["self_play_mlp_sorted_seed2"] }
+[conditions.overrides]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[conditions]]
+name = "vs_starting_glpe_seed3"
+run_names = ["self_play_glpe_seed3"]
+self_play = { opponents = 1, pool = ["tuned_glpe_seed3"] }
+[conditions.overrides]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[conditions]]
+name = "vs_self_play_mlp_sorted_seed3"
+run_names = ["self_play_glpe_seed3"]
+self_play = { opponents = 1, pool = ["self_play_mlp_sorted_seed3"] }
+[conditions.overrides]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[conditions]]
+name = "vs_starting_glpe_seed4"
+run_names = ["self_play_glpe_seed4"]
+self_play = { opponents = 1, pool = ["tuned_glpe_seed4"] }
+[conditions.overrides]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
+
+[[conditions]]
+name = "vs_self_play_mlp_sorted_seed4"
+run_names = ["self_play_glpe_seed4"]
+self_play = { opponents = 1, pool = ["self_play_mlp_sorted_seed4"] }
+[conditions.overrides]
+maps = ["big_plains"]
+difficulty = "Medium"
+num_nations = 4
+num_tribes = 11
