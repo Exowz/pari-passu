@@ -280,6 +280,9 @@ def _policy_signature(config: TrainConfig, policy: Policy) -> dict[str, object]:
     env = config.env
     return {
         "encoder": config.model.encoder,
+        "target_head": config.model.resolved_target_head
+        if isinstance(policy, OpenFrontPolicy)
+        else None,
         "width": policy.encoder.hidden_size
         if isinstance(policy, OpenFrontPolicy)
         else config.model.width,

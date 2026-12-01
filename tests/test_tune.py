@@ -55,6 +55,15 @@ def test_initialization_matches_legacy(
         return policy.OpenFrontPolicy.from_config(ModelConfig(encoder=encoder, width=16), 16)
 
     actual = make()
+    default = ModelConfig(encoder=encoder, width=16)
+    explicit = default.model_copy(update={"target_head": default.resolved_target_head})
+    torch.manual_seed(42)
+    torch.testing.assert_close(
+        policy.OpenFrontPolicy.from_config(explicit, 16).state_dict(),
+        actual.state_dict(),
+        rtol=0,
+        atol=0,
+    )
 
     def legacy_hidden(modules: Any, _model: ModelConfig) -> None:
         for module in modules:

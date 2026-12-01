@@ -22,11 +22,12 @@ class ModelConfig(BaseModel):
     heads: int = Field(default=4, gt=0)
     target_head: Literal["slot", "pointer"] | None = None
 
+    @property
+    def resolved_target_head(self) -> Literal["slot", "pointer"]:
+        return self.target_head or ("slot" if self.encoder == "mlp" else "pointer")
+
     @model_validator(mode="after")
     def validate_architecture(self) -> Self:
-        expected = "slot" if self.encoder == "mlp" else "pointer"
-        if self.target_head is not None and self.target_head != expected:
-            raise ValueError(f"{self.encoder} requires a {expected} target head")
         if self.encoder == "attention" and self.width != "match" and self.width % self.heads:
             raise ValueError("attention width must be divisible by heads")
         return self

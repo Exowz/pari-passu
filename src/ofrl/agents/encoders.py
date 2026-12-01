@@ -66,8 +66,6 @@ class Encoder(nn.Module, ABC):
 
 
 class MLPEncoder(Encoder):
-    has_neighbor_embeddings = False
-
     def __init__(
         self,
         self_features: int,
@@ -86,10 +84,20 @@ class MLPEncoder(Encoder):
             nn.Tanh(),
         )
         _initialize(self.modules(), model)
+        self.has_neighbor_embeddings = model.resolved_target_head == "pointer"
+        self.neighbor_projection = (
+            nn.Linear(neighbor_features, hidden_size) if self.has_neighbor_embeddings else None
+        )
+        if self.neighbor_projection is not None:
+            _initialize((self.neighbor_projection,), model)
 
-    def forward(self, obs: TensorObs) -> tuple[Tensor, None]:
-        neighbors = obs["neighbors"].masked_fill(~obs["neighbor_mask"].bool().unsqueeze(-1), 0)
-        return self.network(torch.cat((obs["self"], neighbors.flatten(1)), dim=-1)), None
+    def forward(self, obs: TensorObs) -> tuple[Tensor, Tensor | None]:
+        padding = ~obs["neighbor_mask"].bool().unsqueeze(-1)
+        neighbors = obs["neighbors"].masked_fill(padding, 0)
+        embedding = self.network(torch.cat((obs["self"], neighbors.flatten(1)), dim=-1))
+        if self.neighbor_projection is None:
+            return embedding, None
+        return embedding, self.neighbor_projection(neighbors).tanh().masked_fill(padding, 0)
 
 
 def masked_mean(rows: Tensor, mask: Tensor) -> Tensor:

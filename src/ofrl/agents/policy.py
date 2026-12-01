@@ -53,14 +53,21 @@ class PointerTargetHead(nn.Module):
 
 
 class OpenFrontPolicy(Policy):
-    def __init__(self, encoder: Encoder, slots: int, model: ModelConfig = DEFAULT_MODEL) -> None:
+    def __init__(self, encoder: Encoder, slots: int, model: ModelConfig | None = None) -> None:
         super().__init__()
+        # Direct construction also supports custom encoders without a model config.
+        use_pointer = (
+            encoder.has_neighbor_embeddings
+            if model is None
+            else model.resolved_target_head == "pointer"
+        )
+        model = DEFAULT_MODEL if model is None else model
         hidden = encoder.hidden_size
         self.encoder = encoder
         self.type_head = _output(hidden, NUM_ACTIONS, model, model.policy_gain)
         self.value_head = _output(hidden, 1, model, model.value_gain)
         self.kind_embedding = nn.Embedding(NUM_ACTIONS, hidden)
-        if encoder.has_neighbor_embeddings:
+        if use_pointer:
             self.target_head = PointerTargetHead(hidden, model)
             self.slot_embedding = None
         else:
@@ -109,10 +116,10 @@ class OpenFrontPolicy(Policy):
     def _troops(
         self, embedding: Tensor, neighbors: Tensor | None, kind: Tensor, target: Tensor
     ) -> MaskedCategorical:
-        if neighbors is None:
-            assert self.slot_embedding is not None
+        if self.slot_embedding is not None:
             target_embedding = self.slot_embedding(target)
         else:
+            assert neighbors is not None
             indices = target[:, None, None].expand(-1, 1, neighbors.shape[-1])
             target_embedding = neighbors.gather(1, indices).squeeze(1)
         inputs = torch.cat((embedding, self.kind_embedding(kind), target_embedding), dim=-1)

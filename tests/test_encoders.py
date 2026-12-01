@@ -1,6 +1,7 @@
 """Check the set encoders, complete policies and fair-view configuration."""
 
 from pathlib import Path
+from typing import Literal
 
 import pytest
 import torch
@@ -12,6 +13,8 @@ from ofrl.agents.encoders import GLPELayer, make_encoder
 from ofrl.agents.model_config import EncoderKind, ModelConfig
 from ofrl.agents.policy import (
     OpenFrontPolicy,
+    PointerTargetHead,
+    SlotTargetHead,
     match_width,
     parameter_count,
     reference_parameter_count,
@@ -166,8 +169,7 @@ def test_glpe_layer_formula() -> None:
 @pytest.mark.parametrize(
     "overrides",
     [
-        ["model.encoder=glpe", "model.target_head=slot"],
-        ["model.encoder=mlp", "model.target_head=pointer"],
+        ["model.target_head=unknown"],
         ["model.encoder=attention", "model.width=15", "model.heads=4"],
         ["model.glpe_layers=0"],
         ["model.attention_layers=0"],
@@ -263,3 +265,66 @@ def test_human_configs_only_change_observation_and_match_parameters(name: str) -
         with torch.device("meta"):
             small = OpenFrontPolicy.from_config(config.model, 16, "human")
         assert parameter_count(policy) == parameter_count(small)
+
+
+@pytest.mark.parametrize("kind", ("mlp", *SET_ENCODERS))
+@pytest.mark.parametrize("head", ("slot", "pointer"))
+@pytest.mark.parametrize("mode", ("fair", "human"))
+def test_target_head_pairs(
+    kind: EncoderKind, head: Literal["slot", "pointer"], mode: ObservationMode
+) -> None:
+    model = ModelConfig(encoder=kind, target_head=head, width="match")
+    with torch.device("meta"):
+        matched = OpenFrontPolicy.from_config(model, 16, mode)
+    budget = reference_parameter_count()
+    assert abs(parameter_count(matched) - budget) / budget <= 0.05
+
+    policy = OpenFrontPolicy.from_config(model.model_copy(update={"width": 16}), 16, mode)
+    assert isinstance(policy.target_head, SlotTargetHead if head == "slot" else PointerTargetHead)
+    assert (policy.slot_embedding is not None) == (head == "slot")
+    obs = _observation(mode)
+    obs["action_mask"] = torch.zeros_like(obs["action_mask"])
+    obs["action_mask"][:, LAND_ACTION] = 1
+    allowed = obs["land_target_mask"]
+    actions, log_prob, value = policy.act(obs)
+    assert (actions[:, 0] == LAND_ACTION).all()
+    assert allowed.gather(1, actions[:, 1:2]).all()
+    torch.testing.assert_close(policy.evaluate(obs, actions).log_prob, log_prob)
+    assert value.isfinite().all()
+    kind_tensor = actions[:, 0]
+    probs = policy.target_distribution(obs, kind_tensor).probs
+    assert torch.equal(probs > 0, allowed)
+    padding = ~obs["neighbor_mask"]
+    noisy = {**obs, "neighbors": obs["neighbors"].masked_fill(padding.unsqueeze(-1), 999)}
+    torch.testing.assert_close(policy.target_distribution(noisy, kind_tensor).probs, probs)
+    if kind == "mlp":
+        assert policy.encoder.has_neighbor_embeddings == (head == "pointer")
+        _, neighbors = policy.encoder(noisy)
+        if head == "pointer":
+            assert neighbors is not None
+            assert not neighbors[padding].any()
+        else:
+            assert neighbors is None
+
+
+@pytest.mark.parametrize("kind", ("mlp", *SET_ENCODERS))
+def test_crossed_target_logits_are_not_equivariant(kind: EncoderKind) -> None:
+    torch.manual_seed(22)
+    head = "pointer" if kind == "mlp" else "slot"
+    policy = OpenFrontPolicy.from_config(ModelConfig(encoder=kind, target_head=head, width=16), 16)
+    obs = _observation()
+    order = torch.randperm(16)
+    action = torch.full((3,), LAND_ACTION)
+
+    def logits(inputs: TensorObs) -> Tensor:
+        embedding, neighbors = policy.encoder(inputs)
+        kind_embedding = policy.kind_embedding(action)
+        if isinstance(policy.target_head, PointerTargetHead):
+            assert neighbors is not None
+            return policy.target_head(embedding, kind_embedding, neighbors)
+        return policy.target_head(embedding, kind_embedding)
+
+    original = logits(obs)
+    permuted = logits(_permute(obs, order))
+    real = obs["neighbor_mask"][:, order]
+    assert not torch.allclose(permuted[real], original[:, order][real], atol=1e-5, rtol=0)

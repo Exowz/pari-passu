@@ -286,3 +286,22 @@ def test_world_plan_continues_each_phase_c_run() -> None:
         assert env.maps == ["world"]
         assert env.max_ticks is None
         assert env.observation == ("fair" if "fair" in job.name else "human")
+
+
+def test_explicit_target_heads_change_job_digest(tmp_path: Path) -> None:
+    root = CONFIGS.parent
+    path = tmp_path / "jobs.toml"
+    template = """
+[[jobs]]
+config = "configs/smoke.toml"
+seeds = [1]
+"""
+    path.write_text(template)
+    (default,) = load_plan(path, root)
+    digests = {default.digest}
+    for head in ("slot", "pointer"):
+        path.write_text(template + f'[jobs.overrides]\nmodel.target_head = "{head}"\n')
+        (job,) = load_plan(path, root)
+        assert job.config.model.target_head == head
+        digests.add(job.digest)
+    assert len(digests) == 3
