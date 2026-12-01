@@ -1,0 +1,52 @@
+# Tuned Phase A on the Phase B conditions and on every neighbour order, in one file.
+# Same base seed as plans/eval_phase_b.toml, so games pair by engine seed with the default runs.
+queue_plan = ["plans/phase_a_tuned.toml"]
+csv = "results/eval_tuned.csv"
+checkpoints = ["runs/*/checkpoint.pt"]
+base_seed = 317
+games = 200
+num_envs = 16
+max_ticks = 6_000
+action_selection = "sample"
+
+[[conditions]]
+name = "train"
+
+[[conditions]]
+name = "sorted_order"
+[conditions.overrides]
+neighbor_order = "sorted"
+
+[[conditions]]
+name = "arbitrary_order"
+[conditions.overrides]
+neighbor_order = "arbitrary"
+
+[[conditions]]
+name = "shuffled"
+[conditions.overrides]
+neighbor_order = "shuffled"
+
+[[conditions]]
+name = "hard"
+[conditions.overrides]
+difficulty = "Hard"
+
+[[conditions]]
+name = "more_neighbors"
+set_encoders_only = true
+[conditions.overrides]
+max_neighbors = 128
+
+# More opponents than the 16 fair-view slots: 4 nations and 40 tribes.
+[[conditions]]
+name = "crowded"
+[conditions.overrides]
+num_tribes = 40
+
+[[conditions]]
+name = "crowded_more_neighbors"
+set_encoders_only = true
+[conditions.overrides]
+num_tribes = 40
+max_neighbors = 128
