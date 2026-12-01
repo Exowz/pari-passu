@@ -43,7 +43,7 @@ def make_policy(config: TrainConfig) -> Policy:
     if config.env == "cartpole":
         width = config.model.width
         assert isinstance(width, int)
-        return CartPolePolicy(4, 2, width)
+        return CartPolePolicy(4, 2, width, model=config.model)
     return OpenFrontPolicy.from_config(
         config.model, config.env.max_neighbors, config.env.observation
     )
@@ -325,6 +325,9 @@ def train(
     *,
     run_id_file: Path | None = None,
     _force_actor_copy: bool = False,
+    study: str | None = None,
+    trial: int | None = None,
+    report_every_steps: int | None = None,
 ) -> Path:
     os.environ["MLFLOW_DISABLE_AGENT_HINT"] = "1"
     import mlflow
@@ -425,6 +428,8 @@ def train(
                 }
             )
         mlflow.set_tags({**devices, **initial_tags})
+        if study is not None:
+            mlflow.set_tags({"study": study, "trial": trial})
         width = (
             policy.encoder.hidden_size
             if isinstance(policy, OpenFrontPolicy)
@@ -526,6 +531,12 @@ def train(
                 steps += config.batch_size
                 updates += 1
                 metrics.append({"steps": steps, "update": updates, **scores})
+                if report_every_steps is not None and (
+                    steps >= config.total_steps
+                    or steps // report_every_steps > previous_steps // report_every_steps
+                ):
+                    # Publish the game rows before the metrics that reference them.
+                    _write_table(games_path, games.rows)
                 _write_table(metrics_path, metrics)
                 mlflow.log_metrics(scores, step=steps)
                 interval = config.snapshot_every_steps
@@ -588,7 +599,12 @@ def main() -> None:
     parser.add_argument("--set", dest="overrides", action="append", default=[])
     parser.add_argument("--resume", type=Path, help="Path to a checkpoint from this trainer")
     parser.add_argument("--run-id-file", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--study", help=argparse.SUPPRESS)
+    parser.add_argument("--trial", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--report-every-steps", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.report_every_steps is not None and args.report_every_steps < 1:
+        parser.error("--report-every-steps must be positive")
     if args.config is None and args.resume is None and args.resolved_config is None:
         parser.error("provide --config or --resume")
     checkpoint = (
@@ -603,7 +619,17 @@ def main() -> None:
     else:
         assert checkpoint is not None
         config = apply_overrides(checkpoint["config"], args.overrides)
-    print(train(config, Path.cwd(), checkpoint, run_id_file=args.run_id_file))
+    print(
+        train(
+            config,
+            Path.cwd(),
+            checkpoint,
+            run_id_file=args.run_id_file,
+            study=args.study,
+            trial=args.trial,
+            report_every_steps=args.report_every_steps,
+        )
+    )
 
 
 if __name__ == "__main__":

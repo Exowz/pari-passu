@@ -301,6 +301,7 @@ def test_init_from_uses_latest_completed_run(tmp_path: Path) -> None:
 def test_repository_toml_loads() -> None:
     from ofrl.evaluate import load_plan as load_evaluation
     from ofrl.queue import load_plan as load_queue
+    from ofrl.tune import load_plan as load_tune
 
     root = CONFIGS.parent
     for path in sorted(CONFIGS.rglob("*.toml")):
@@ -308,5 +309,7 @@ def test_repository_toml_loads() -> None:
     for path in sorted((root / "plans").glob("*.toml")):
         if path.stem.startswith("eval_"):
             load_evaluation(path)
+        elif path.stem == "tune":
+            load_tune(path)
         else:
             load_queue(path, root)

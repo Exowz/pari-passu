@@ -1,0 +1,29 @@
+# Per-network search on the Phase A setting.
+storage = "runs/optuna.db"
+csv = "results/tuning.csv"
+trials = 20
+trial_steps = 1_000_000
+report_every_steps = 250_000
+objective_games = 500
+sampler_seed = 0
+
+[overrides]
+learner_device = "mps"
+snapshot_every_steps = 1_000_000
+env = { observation = "fair", maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[networks]]
+name = "mlp_sorted"
+config = "configs/mlp_sorted.toml"
+
+[[networks]]
+name = "deepsets"
+config = "configs/deepsets.toml"
+
+[[networks]]
+name = "glpe"
+config = "configs/glpe.toml"
+
+[[networks]]
+name = "attention"
+config = "configs/attention.toml"

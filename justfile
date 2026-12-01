@@ -59,3 +59,8 @@ queue plan="plans/phase_a.toml" *args:
 # Evaluate checkpoints on a fixed set of paired games
 evaluate plan="plans/eval_phase_b.toml":
     eval_plan={{quote(plan)}}; uv run python -m ofrl.evaluate "${eval_plan#plan=}"
+
+# Tune each network on the Phase A setting
+[positional-arguments]
+tune plan="plans/tune.toml" *args:
+    tune_plan={{quote(plan)}}; shift; uv run python -m ofrl.tune "${tune_plan#plan=}" "$@"
