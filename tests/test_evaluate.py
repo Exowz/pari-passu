@@ -258,3 +258,14 @@ def test_phase_c_order_plan_pairs_with_phase_c_plan() -> None:
     assert order.csv != phase_c.csv
     for field in ("base_seed", "games", "max_ticks", "action_selection", "queue_plan"):
         assert getattr(order, field) == getattr(phase_c, field)
+
+
+def test_world_plan_keeps_training_tick_feature() -> None:
+    plan = load_plan(ROOT / "plans/eval_world.toml")
+    assert plan.queue_plan == [Path("plans/phase_a.toml")]
+    assert [condition.overrides for condition in plan.conditions] == [
+        {"maps": ["world"]},
+        {"maps": ["world"], "neighbor_order": "shuffled"},
+    ]
+    assert all("max_ticks" not in condition.overrides for condition in plan.conditions)
+    assert plan.max_ticks == 15_000
