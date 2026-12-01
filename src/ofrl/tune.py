@@ -16,6 +16,7 @@ heads. All trials use the matched parameter budget.
 import argparse
 import csv
 import fcntl
+import io
 import json
 import signal
 import subprocess
@@ -341,7 +342,21 @@ def _progress(attempt: Path, root: Path) -> tuple[str | None, pl.DataFrame]:
     metrics = root / "runs" / run_id / "metrics.parquet"
     if not metrics.exists():
         return run_id, pl.DataFrame()
-    return run_id, pl.read_parquet(metrics, columns=["steps", "games_finished"])
+    frame = _read_table(metrics, ["steps", "games_finished"])
+    return run_id, pl.DataFrame() if frame is None else frame
+
+
+def _read_table(path: Path, columns: list[str]) -> pl.DataFrame | None:
+    """Read a table the trainer may be replacing, or None if it is not readable yet."""
+    try:
+        # One read of the bytes: the trainer renames a new file into place at any time.
+        return pl.read_parquet(io.BytesIO(path.read_bytes()), columns=columns)
+    except (OSError, pl.exceptions.PolarsError):
+        return None
+
+
+def _is_baseline(trial: BaseTrial | FrozenTrial) -> bool:
+    return bool(trial.user_attrs.get("baseline"))
 
 
 def _win_rate(games: pl.Series, count: int, window: int) -> float | None:
@@ -358,7 +373,13 @@ def _observe(child: RunningTrial, plan: TunePlan, root: Path, *, code: int | Non
     if not exited and (child.pruned or child.interrupted or child.steps < child.next_report):
         return None
     path = root / "runs" / child.run_id / "games.parquet"
-    games = pl.read_parquet(path, columns=["outcome"])["outcome"] if path.exists() else pl.Series()
+    table = _read_table(path, ["outcome"]) if path.exists() else None
+    if table is None and exited and path.exists():
+        sleep(0.5)
+        table = _read_table(path, ["outcome"])
+    if table is None and not exited:
+        return None
+    games = pl.Series() if table is None else table["outcome"]
     while (
         not child.pruned
         and not child.interrupted
@@ -372,7 +393,7 @@ def _observe(child: RunningTrial, plan: TunePlan, root: Path, *, code: int | Non
             continue
         child.trial.report(rate, milestone)
         if (
-            child.trial.number > 0
+            not _is_baseline(child.trial)
             and code in (None, 0)
             and reached["steps"] < plan.trial_steps
             and child.trial.should_prune()
@@ -410,8 +431,6 @@ def _poll(child: RunningTrial, plan: TunePlan, root: Path) -> bool:
 
 def _recover(search: Search, root: Path) -> None:
     trials = search.trials()
-    if not trials:
-        search.study.enqueue_trial(baseline(search.base.model.encoder))
     for trial in trials:
         if trial.state == TrialState.RUNNING:
             run_id, metrics = _progress(_attempt(root, search.name, trial.number), root)
@@ -420,6 +439,13 @@ def _recover(search: Search, root: Path) -> None:
             live.set_user_attr("steps", int(metrics["steps"][-1]) if len(metrics) else 0)
             live.set_user_attr("stale", True)
             search.study.tell(live, state=TrialState.FAIL)
+    # The baseline runs again if a crash or an interruption left it unfinished.
+    if not any(
+        _is_baseline(trial) and not trial.user_attrs.get("stale") for trial in search.trials()
+    ):
+        search.study.enqueue_trial(
+            baseline(search.base.model.encoder), user_attrs={"baseline": True}
+        )
 
 
 def run_search(plan: TunePlan, root: Path, jobs: int, *, command: list[str] | None = None) -> int:
@@ -464,7 +490,7 @@ def run_search(plan: TunePlan, root: Path, jobs: int, *, command: list[str] | No
                             if (
                                 finished + len(running) >= plan.trials
                                 or failed + len(running) >= 3
-                                or any(child.trial.number == 0 for child in running)
+                                or any(_is_baseline(child.trial) for child in running)
                             ):
                                 continue
                             child = _launch(search, plan, root, command, lock.fileno())

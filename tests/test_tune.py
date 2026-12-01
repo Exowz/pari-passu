@@ -11,6 +11,7 @@ from typing import Any
 
 import mlflow
 import optuna
+import polars as pl
 import pytest
 import torch
 from optuna.trial import TrialState
@@ -285,8 +286,19 @@ def test_interrupt_stops_all_trainers(tmp_path: Path, monkeypatch: pytest.Monkey
     for search in tune._open_studies(plan, tmp_path):
         assert [trial.state for trial in search.trials()] == [TrialState.RUNNING]
         tune._recover(search, tmp_path)
-        assert [trial.state for trial in search.trials()] == [TrialState.FAIL]
-        assert tune._counts(search.trials()) == (0, 0)
+        trials = search.trials()
+        assert [trial.state for trial in trials] == [TrialState.FAIL, TrialState.WAITING]
+        assert tune._is_baseline(trials[1])
+        assert tune._counts(trials) == (0, 0)
+
+
+def test_read_table_tolerates_a_file_being_replaced(tmp_path: Path) -> None:
+    path = tmp_path / "metrics.parquet"
+    pl.DataFrame({"steps": [10], "games_finished": [2]}).write_parquet(path)
+    assert tune._read_table(path, ["steps"]) is not None
+    path.write_bytes(path.read_bytes()[:-20])
+    assert tune._read_table(path, ["steps"]) is None
+    assert tune._read_table(tmp_path / "missing.parquet", ["steps"]) is None
 
 
 @pytest.mark.slow
