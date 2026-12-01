@@ -90,6 +90,7 @@ def load_plan(path: Path, root: Path) -> list[Job]:
             env = resolved["env"]
             if isinstance(env, dict) and env["observation"] == "fair":
                 del env["observation"]
+            del resolved["bc_patience"]
             for field in ("init_from", "engine_max_ticks"):
                 if resolved[field] is None:
                     del resolved[field]

@@ -15,7 +15,7 @@ from gymnasium.vector import AsyncVectorEnv, AutoresetMode
 from numpy.typing import NDArray
 
 from ofrl.env.bridge import Bridge, GameResponse, Observation, ResetConfig
-from ofrl.env.config import EnvConfig
+from ofrl.env.config import Difficulty, EnvConfig
 from ofrl.env.features import (
     NUM_ACTIONS,
     TROOP_FRACTIONS,
@@ -52,8 +52,10 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
         engine_seed_offset: int = 0,
         engine_max_ticks: int | None = None,
         collect_nuke_metrics: bool = False,
+        demonstrator: Difficulty | None = None,
     ) -> None:
         self.config = config
+        self._demonstrator: Difficulty | None = demonstrator
         self._collect_nuke_metrics = collect_nuke_metrics
         self.env_index = env_index
         self._game_seeds = game_seeds
@@ -121,6 +123,8 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
             "rewardWeights": config.reward_weights.bridge_weights(),
             "seed": engine_seed,
         }
+        if self._demonstrator is not None:
+            request["demonstrator"] = {"difficulty": self._demonstrator}
         if self._engine_max_ticks is not None:
             request["maxTicks"] = self._engine_max_ticks
         if config.record_dir is not None:
@@ -182,6 +186,8 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
         response = self._bridge.step([decoded], self.config.ticks_per_step)
         obs, info = self._observe(response)
         info.update(flags)
+        if "demonstration" in response:
+            info["demonstration"] = response["demonstration"]
         # Gym batches UserDict as one object, preserving nullable or mixed numeric fields.
         info["last_action"] = UserDict(response["lastAction"][_AGENT_INDEX])
         if "episodeStats" in response:

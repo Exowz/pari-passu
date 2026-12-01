@@ -77,6 +77,10 @@ class RewardScaler(nn.Module):
         self.moments = RunningMoments(())
         self.discounted: Tensor | None = None
 
+    @property
+    def denominator(self) -> Tensor:
+        return (self.moments.variance.float() + 1e-8).sqrt()
+
     def scale(self, rewards: Tensor, done: Tensor) -> Tensor:
         discounted = self.discounted
         if discounted is None:
@@ -88,4 +92,4 @@ class RewardScaler(nn.Module):
             discounted = discounted.masked_fill(finished, 0)
         self.discounted = discounted
         self.moments.update(torch.cat(returns))
-        return rewards / (self.moments.variance.float() + 1e-8).sqrt()
+        return rewards / self.denominator
