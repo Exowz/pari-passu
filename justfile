@@ -64,3 +64,13 @@ evaluate plan="plans/eval_phase_b.toml":
 [positional-arguments]
 tune plan="plans/tune.toml" *args:
     tune_plan={{quote(plan)}}; shift; uv run python -m ofrl.tune "${tune_plan#plan=}" "$@"
+
+# Record games from the built-in nation demonstrator
+[positional-arguments]
+demos config *args:
+    shift; uv run python -m ofrl.demos {{quote(config)}} "$@"
+
+# Fit a policy and critic to recorded games
+[positional-arguments]
+bc config *args:
+    shift; uv run python -m ofrl.bc {{quote(config)}} "$@"

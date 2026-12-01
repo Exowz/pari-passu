@@ -304,3 +304,35 @@ def decode_action(
     if info is not None:
         info["invalid_action"] = False
     return decoded
+
+
+def encode_demonstration(
+    action: Action, ordered_ids: Sequence[str], observation: ObservationArrays
+) -> tuple[int, int, int] | None:
+    """Encode an expert action if the pre-step policy view can select it."""
+    template = {
+        key: value
+        for key, value in action.items()
+        if key not in ("targetPlayerId", "troopFraction")
+    }
+    try:
+        kind = next(i for i, candidate in enumerate(_ACTIONS) if candidate == template)
+        if not observation["action_mask"][kind]:
+            return None
+        target = bucket = 0
+        if kind == LAND_ACTION or kind in SEA_ACTIONS:
+            target_id = action.get("targetPlayerId")
+            if target_id is None:
+                return None
+            target = ordered_ids.index(target_id)
+            mask = "land_target_mask" if kind == LAND_ACTION else "sea_target_mask"
+            if not observation[mask][target]:
+                return None
+        if kind in (LAND_ACTION, 2):
+            fraction = action.get("troopFraction")
+            if fraction is None:
+                return None
+            bucket = TROOP_FRACTIONS.index(fraction)
+    except (StopIteration, ValueError):
+        return None
+    return kind, target, bucket

@@ -41,6 +41,10 @@ class TestNukeConfig(TypedDict):
     type: Literal["atomBomb", "hydrogenBomb", "mirv"]
 
 
+class DemonstratorConfig(TypedDict):
+    difficulty: Literal["Easy", "Medium", "Hard", "Impossible"]
+
+
 class ResetConfig(TypedDict, total=False):
     map: str
     numAgents: int
@@ -54,6 +58,7 @@ class ResetConfig(TypedDict, total=False):
     recordPath: str
     recordEveryTicks: int
     testNuke: TestNukeConfig
+    demonstrator: DemonstratorConfig
 
 
 class Action(TypedDict):
@@ -200,9 +205,20 @@ class EpisodeStats(TypedDict):
     finalGold: int
 
 
+class Decision(TypedDict):
+    execution: str
+    action: Action
+
+
+class Demonstration(TypedDict):
+    decisions: list[Decision]
+    untranslated: dict[str, int]
+
+
 class StepResponse(GameResponse):
     lastAction: list[LastAction]
 
+    demonstration: NotRequired[Demonstration]
     episodeStats: NotRequired[list[EpisodeStats]]
 
 

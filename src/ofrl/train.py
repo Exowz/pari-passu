@@ -280,7 +280,9 @@ def _sync_actor(learner: Policy, actor: Policy) -> None:
 
 
 def _initial_checkpoint_path(source: str, root: Path) -> Path:
-    if source.endswith(".pt"):
+    if "/" in source and not source.endswith(".pt"):
+        path = (root / Path(source).expanduser() / "checkpoint.pt").resolve()
+    elif source.endswith(".pt"):
         path = (root / Path(source).expanduser()).resolve()
     else:
         from ofrl.queue import Manifest

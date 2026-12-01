@@ -125,6 +125,24 @@ class OpenFrontPolicy(Policy):
         inputs = torch.cat((embedding, self.kind_embedding(kind), target_embedding), dim=-1)
         return MaskedCategorical(self.troop_head(inputs))
 
+    def demonstration_heads(
+        self, obs: TensorObs, action: Tensor
+    ) -> tuple[tuple[MaskedCategorical, ...], tuple[Tensor, ...], Tensor]:
+        """Teacher-force the target and troop heads with the recorded action."""
+        embedding, neighbors = self.encoder(obs)
+        kind, target, _ = action.unbind(-1)
+        uses_target = self.target_type[kind]
+        uses_troops = (kind == LAND_ACTION) | (kind == 2)
+        return (
+            (
+                self._type(obs, embedding),
+                self._target(obs, embedding, neighbors, kind),
+                self._troops(embedding, neighbors, kind, target.masked_fill(~uses_target, 0)),
+            ),
+            (torch.ones_like(uses_target), uses_target, uses_troops),
+            self.value_head(embedding).squeeze(-1),
+        )
+
     def _run(
         self,
         obs: TensorObs,

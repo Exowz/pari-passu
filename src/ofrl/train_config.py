@@ -38,6 +38,7 @@ class TrainConfig(BaseModel):
     learner_device: Literal["auto", "cpu", "mps"] = "auto"
     run_name: str = Field(default="baseline_mlp_sorted", min_length=1)
     init_from: str | None = None
+    bc_patience: int | None = Field(default=None, gt=0)
     engine_max_ticks: int | None = Field(default=None, gt=0)
     normalize_observations: bool = True
     scale_rewards: bool = True

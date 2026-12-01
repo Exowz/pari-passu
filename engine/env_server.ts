@@ -961,6 +961,156 @@ const nukeUnits: Readonly<Record<string,
   mirv: UnitType.MIRV,
 };
 
+interface Demonstration {
+  decisions: { execution: string; action: RLAction }[];
+  untranslated: Record<string, number>;
+}
+
+function emptyDemonstration(): Demonstration {
+  return { decisions: [], untranslated: {} };
+}
+
+// Keep the demonstrator's difficulty local to its behavior and intercept only
+// executions it schedules. The real game still initializes and runs each one.
+class Demonstrator extends NationExecution {
+  private sourceGame: Game | null = null;
+  private started = false;
+
+  constructor(
+    gameId: string,
+    player: PlayerInfo,
+    private readonly difficulty: Difficulty,
+    private readonly capture: (execution: Execution) => void,
+  ) {
+    super(gameId, new Nation(undefined, player));
+  }
+
+  override init(game: Game) {
+    this.sourceGame = game;
+  }
+
+  private start(game: Game) {
+    const config = game.config();
+    const settings = { ...config.gameConfig(), difficulty: this.difficulty };
+    const localConfig = Object.create(config) as typeof config;
+    localConfig.gameConfig = () => settings;
+    const capture = this.capture;
+    super.init(new Proxy(game, {
+      get(target, key, receiver) {
+        if (key === "config") return () => localConfig;
+        if (key === "addExecution") return (execution: Execution) => {
+          capture(execution);
+          target.addExecution(execution);
+        };
+        const value = Reflect.get(target, key, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }));
+  }
+
+  override tick(ticks: number) {
+    // SpawnExecution already placed the human player.
+    if (!this.sourceGame || this.sourceGame.inSpawnPhase()) return;
+    if (!this.started) {
+      this.start(this.sourceGame);
+      this.started = true;
+    }
+    super.tick(ticks);
+  }
+}
+
+const troopFractions = [0.2, 0.4, 0.6, 0.8, 1.0] as const;
+
+function troopBucket(amount: number, player: Player): number {
+  const ratio = amount / player.troops();
+  return troopFractions.reduce((best, fraction) =>
+    Math.abs(fraction - ratio) < Math.abs(best - ratio) ? fraction : best,
+  );
+}
+
+// These constructor fields are private in the pinned engine. Read them
+// before init, when they still describe the requested action.
+function translateDecision(
+  execution: Execution,
+  player: Player,
+  currentGame: Game,
+  neighbors: readonly Neighbor[],
+): RLAction | undefined {
+  const targetAt = (tile: TileRef) => currentGame.owner(tile).id();
+  const targeted = (action: RLAction, target: string | null) =>
+    target !== null && neighbors.some((neighbor) => neighbor.id === target)
+      ? { ...action, targetPlayerId: target }
+      : undefined;
+  if (execution instanceof AttackExecution) {
+    const { startTroops } = execution as unknown as { startTroops: number | null };
+    if (startTroops === null) return;
+    let target = execution.targetID();
+    if (target === currentGame.terraNullius().id() || target === null) {
+      // The nation expands into unclaimed land without selecting a pocket.
+      const pockets = neighbors.filter((neighbor) => neighbor.kind === "wilderness");
+      if (pockets.length !== 1) return;
+      target = pockets[0].id;
+    }
+    return targeted({ type: "attack", troopFraction: troopBucket(startTroops, player) }, target);
+  }
+  if (execution instanceof TransportShipExecution) {
+    const { ref, troops } = execution as unknown as { ref: TileRef; troops: number };
+    return targeted({ type: "boat_attack", troopFraction: troopBucket(troops, player) }, targetAt(ref));
+  }
+  if (execution instanceof ConstructionExecution) {
+    const { constructionType, tile } = execution as unknown as {
+      constructionType: UnitType;
+      tile: TileRef;
+    };
+    const unitType = Object.keys(buildUnits).find((key) => buildUnits[key] === constructionType);
+    if (unitType) return { type: "build", unitType };
+    const nukeType = Object.keys(nukeUnits).find((key) => nukeUnits[key] === constructionType);
+    if (nukeType) return targeted({ type: "launch_nuke", nukeType }, targetAt(tile));
+  }
+  if (execution instanceof RetreatExecution) return { type: "retreat" };
+  if (execution instanceof UpgradeStructureExecution) return { type: "upgrade" };
+  if (execution instanceof DeleteUnitExecution) return { type: "delete_unit" };
+  if (execution instanceof MoveWarshipExecution) {
+    const { position } = execution as unknown as { position: TileRef };
+    return targeted({ type: "move_warship" }, targetAt(position));
+  }
+  if (execution instanceof MirvExecution) {
+    const { dst } = execution as unknown as { dst: TileRef };
+    return targeted({ type: "launch_nuke", nukeType: "mirv" }, targetAt(dst));
+  }
+  if (execution instanceof NukeExecution) {
+    const { dst, nukeType: unit } = execution as unknown as { dst: TileRef; nukeType: UnitType };
+    const nukeType = Object.keys(nukeUnits).find((key) => nukeUnits[key] === unit);
+    if (nukeType) return targeted({ type: "launch_nuke", nukeType }, targetAt(dst));
+  }
+}
+
+let demonstration: Demonstration | null = null;
+let demonstratorNeighbors: readonly Neighbor[] = [];
+
+function captureDecision(execution: Execution) {
+  const agent = agents[0];
+  if (!demonstration || !game || !agent?.player) return;
+  const name = execution.constructor.name;
+  const action = translateDecision(execution, agent.player, game, demonstratorNeighbors);
+  if (!action) {
+    demonstration.untranslated[name] = (demonstration.untranslated[name] ?? 0) + 1;
+    return;
+  }
+  const lastAction = describeAction(action);
+  if (!demonstration.decisions.length) {
+    agent.lastAction = lastAction;
+    if (action.type === "build") agent.lastBuildResult = "success";
+  }
+  if (action.type === "attack" || action.type === "boat_attack") {
+    trackAttack(execution, agent, agent.player, lastAction);
+  } else {
+    lastAction.succeeded = true;
+  }
+  agent.actionCounts[action.type] = (agent.actionCounts[action.type] ?? 0) + 1;
+  demonstration.decisions.push({ execution: name, action });
+}
+
 function describeAction(action: RLAction): LastAction {
   const attack = action.type === "attack" || action.type === "boat_attack";
   return {
@@ -975,8 +1125,9 @@ function describeAction(action: RLAction): LastAction {
 
 // Both attack executions deduct troops in init, after the engine's validation.
 // Measure only that deduction, excluding combat, troop growth and boat landings.
-function trackAttack(execution: Execution, agent: AgentState, player: Player) {
-  const action = agent.lastAction;
+function trackAttack(
+  execution: Execution, agent: AgentState, player: Player, action = agent.lastAction,
+) {
   const init = execution.init.bind(execution);
   execution.init = (g, ticks) => {
     const before = player.troops();
@@ -1208,6 +1359,7 @@ interface ResetConfig {
   seed?: number;
   recordPath?: string;
   recordEveryTicks?: number;
+  demonstrator?: { difficulty: Difficulty };
   testNuke?: { nation: number; type: keyof typeof TEST_NUKES };
 }
 
@@ -1308,6 +1460,12 @@ function positiveInteger(value: number, name: string) {
 }
 
 async function resetGame(config: ResetConfig = {}) {
+  const demoDifficulty = config.demonstrator?.difficulty;
+  if (config.demonstrator !== undefined && !isDifficulty(demoDifficulty)) {
+    throw new Error("demonstrator requires a supported difficulty");
+  }
+  demonstration = demoDifficulty === undefined ? null : emptyDemonstration();
+  demonstratorNeighbors = [];
   const testNuke = config.testNuke;
   if (testNuke !== undefined) {
     if (!process.argv.includes("--test-nuke")) {
@@ -1418,6 +1576,10 @@ async function resetGame(config: ResetConfig = {}) {
     game.addExecution(new SpawnExecution(gameId, h));
   }
 
+  if (demoDifficulty !== undefined) {
+    game.addExecution(new Demonstrator(gameId, humans[0], demoDifficulty, captureDecision));
+  }
+
   // Register Nation behaviors (each NationExecution will emit its own
   // SpawnExecution during the spawn phase).
   for (const n of nations) {
@@ -1514,7 +1676,7 @@ async function resetGame(config: ResetConfig = {}) {
   }
 
   return {
-    obs: agents.map(getObservation),
+    obs: observeAgents(),
     rewards: agents.map(() => 0),
     rewardComponents: agents.map(emptyReward),
     dones: agents.map(() => false),
@@ -1529,6 +1691,12 @@ async function resetGame(config: ResetConfig = {}) {
       outcome: agents.map(() => null),
     },
   };
+}
+
+function observeAgents() {
+  const obs = agents.map(getObservation);
+  if (demonstration) demonstratorNeighbors = obs[0].neighbors;
+  return obs;
 }
 
 function getEpisodeStats(agent: AgentState) {
@@ -1567,7 +1735,7 @@ function stepResponse(
     calculateReward(agent, outcome[i], alivePlayers, stepStart),
   );
   return {
-    obs: agents.map(getObservation),
+    obs: observeAgents(),
     rewards: rewardComponents.map(({ killCredit, deathPenalty, winnerBonus, potentialShaping }) =>
       killCredit + deathPenalty + winnerBonus + potentialShaping,
     ),
@@ -1585,6 +1753,7 @@ function stepResponse(
       outcome,
     },
     lastAction: agents.map((agent) => agent.lastAction),
+    ...(demonstration ? { demonstration } : {}),
     ...(gameDone || (agents.length > 1 && outcome[0] === "loss")
       ? { episodeStats: agents.map(getEpisodeStats) }
       : {}),
@@ -1599,6 +1768,7 @@ function stepGame(actions: RLAction[], ticksPerStep: number) {
     return {
       ...finalResponse,
       rewards: agents.map(() => 0),
+      ...(demonstration ? { demonstration: emptyDemonstration() } : {}),
       rewardComponents: agents.map(emptyReward),
     };
   }
@@ -1606,7 +1776,15 @@ function stepGame(actions: RLAction[], ticksPerStep: number) {
 
   const stepStart = tickCount;
   const acted = replay ? agents.filter((agent) => agent.player?.isAlive()) : null;
-  agents.forEach((agent, i) => executeAction(agent, actions[i] ?? { type: "noop" }));
+  if (demonstration) demonstration = emptyDemonstration();
+  agents.forEach((agent, i) => {
+    if (demonstration && i === 0) {
+      agent.lastAction = { ...describeAction({ type: "noop" }), succeeded: true };
+      agent.lastBuildResult = "none";
+    } else {
+      executeAction(agent, actions[i] ?? { type: "noop" });
+    }
+  });
 
   let winner: Player | string | null = null;
   let numAgentsAlive = 0;
@@ -1650,6 +1828,10 @@ function stepGame(actions: RLAction[], ticksPerStep: number) {
     if (naturalEnd || tickCount >= maxTicks) break;
   }
 
+  if (demonstration && !demonstration.decisions.length &&
+      !Object.keys(demonstration.untranslated).length) {
+    agents[0].actionCounts.noop = (agents[0].actionCounts.noop ?? 0) + 1;
+  }
   const timedOut = !naturalEnd && tickCount >= maxTicks;
   const gameDone = naturalEnd || timedOut;
   if (naturalEnd && numOpponentsAlive === 0 && numAgentsAlive === 1) {

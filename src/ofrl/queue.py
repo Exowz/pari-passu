@@ -95,6 +95,7 @@ def load_plan(path: Path, root: Path) -> list[Job]:
             for stage in resolved["curriculum"] or []:
                 if stage["self_play"] is None:
                     del stage["self_play"]
+            del resolved["bc_patience"]
             for field in ("init_from", "engine_max_ticks"):
                 if resolved[field] is None:
                     del resolved[field]
