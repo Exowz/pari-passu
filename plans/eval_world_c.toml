@@ -1,0 +1,38 @@
+# The 15 world-map agents of plans/world_train.toml on `world`: at Medium and Hard with 4 nations
+# and 11 tribes as in training, Medium with neighbours shuffled, and the default online setting
+# (61 nations, 400 tribes) as a stress test. The nuke columns show whether nukes came at the agent.
+queue_plan = ["plans/world_train.toml"]
+checkpoints = ["runs/*/checkpoint.pt"]
+csv = "results/evaluation_world_c.csv"
+base_seed = 317
+games = 100
+num_envs = 16
+max_ticks = 15_000
+action_selection = "sample"
+
+[[conditions]]
+name = "world_medium"
+[conditions.overrides]
+maps = ["world"]
+difficulty = "Medium"
+
+[[conditions]]
+name = "world_hard"
+[conditions.overrides]
+maps = ["world"]
+difficulty = "Hard"
+
+[[conditions]]
+name = "world_medium_shuffled"
+[conditions.overrides]
+maps = ["world"]
+difficulty = "Medium"
+neighbor_order = "shuffled"
+
+[[conditions]]
+name = "world_online"
+[conditions.overrides]
+maps = ["world"]
+difficulty = "Medium"
+num_nations = 61
+num_tribes = 400

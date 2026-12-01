@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import os
 import random
 import signal
@@ -58,6 +59,7 @@ def _make_env(config: TrainConfig, steps: int, stage: int) -> VectorEnv:
     env_config = config.stage_env(stage).model_copy(
         update={"seed": config.env.seed + config.seed + steps}
     )
+    offset = 0
     if config.curriculum is not None:
         # Distinct 32-bit seed ranges per stage, below the evaluation range.
         offset = (stage + 1) * 2**32
@@ -66,10 +68,13 @@ def _make_env(config: TrainConfig, steps: int, stage: int) -> VectorEnv:
             env_config = env_config.model_copy(
                 update={"record_dir": env_config.record_dir / f"stage-{stage}-steps-{steps}"}
             )
-        return make_vec_env(
-            env_config, config.num_envs, learner_handles_sigint=True, engine_seed_offset=offset
-        )
-    return make_vec_env(env_config, config.num_envs, learner_handles_sigint=True)
+    return make_vec_env(
+        env_config,
+        config.num_envs,
+        learner_handles_sigint=True,
+        engine_seed_offset=offset,
+        engine_max_ticks=config.engine_max_ticks,
+    )
 
 
 class Games:
@@ -254,6 +259,65 @@ def _sync_actor(learner: Policy, actor: Policy) -> None:
         actor.load_state_dict(learner.state_dict())
 
 
+def _initial_checkpoint_path(source: str, root: Path) -> Path:
+    if source.endswith(".pt"):
+        path = (root / Path(source).expanduser()).resolve()
+    else:
+        from ofrl.queue import Manifest
+
+        event = Manifest(root).completed.get(source)
+        if event is None:
+            raise ValueError(f"init_from run {source!r} has no completed queue event")
+        if event.mlflow_run_id is None:
+            raise ValueError(f"Completed init_from run {source!r} has no MLflow run ID")
+        path = (root / "runs" / event.mlflow_run_id / "checkpoint.pt").resolve()
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing init_from checkpoint for {source!r}: {path}")
+    return path
+
+
+def _policy_signature(config: TrainConfig, policy: Policy) -> dict[str, object]:
+    env = config.env
+    return {
+        "encoder": config.model.encoder,
+        "width": policy.encoder.hidden_size
+        if isinstance(policy, OpenFrontPolicy)
+        else config.model.width,
+        "max_neighbors": None if env == "cartpole" else env.max_neighbors,
+        "observation": env if env == "cartpole" else env.observation,
+        "neighbor_order": None if env == "cartpole" else env.neighbor_order,
+    }
+
+
+def _warm_start(
+    source: str, root: Path, config: TrainConfig, policy: Policy
+) -> tuple[dict[str, Any] | None, dict[str, str]]:
+    path = _initial_checkpoint_path(source, root)
+    with path.open("rb") as file:
+        sha256 = hashlib.file_digest(file, "sha256").hexdigest()
+        file.seek(0)
+        checkpoint = torch.load(file, map_location="cpu", weights_only=True)
+    source_config = TrainConfig.model_validate(checkpoint["config"])
+    with torch.device("meta"):
+        source_policy = make_policy(source_config)
+    expected = _policy_signature(config, policy)
+    actual = _policy_signature(source_config, source_policy)
+    differences = [
+        f"{key}: checkpoint={actual[key]!r}, new run={value!r}"
+        for key, value in expected.items()
+        if actual[key] != value
+    ]
+    if differences:
+        raise ValueError(f"Incompatible init_from checkpoint {path}: {', '.join(differences)}")
+    policy.load_state_dict(checkpoint["policy"], strict=True)
+    return checkpoint.get("observation_normalizer"), {
+        "init_from": source,
+        "init_from_checkpoint": str(path),
+        "init_from_sha256": sha256,
+        "init_from_steps": str(checkpoint["steps"]),
+    }
+
+
 def train(
     config: TrainConfig,
     root: Path,
@@ -277,6 +341,11 @@ def train(
     torch.manual_seed(config.seed)
 
     policy = make_policy(config)
+    initial_normalizer, initial_tags = (
+        _warm_start(config.init_from, root, config, policy)
+        if checkpoint is None and config.init_from is not None
+        else (None, {})
+    )
     actor = (
         deepcopy(policy).to(actor_device)
         if actor_device != learner_device or _force_actor_copy
@@ -355,7 +424,7 @@ def train(
                     **devices,
                 }
             )
-        mlflow.set_tags(devices)
+        mlflow.set_tags({**devices, **initial_tags})
         width = (
             policy.encoder.hidden_size
             if isinstance(policy, OpenFrontPolicy)
@@ -371,11 +440,13 @@ def train(
                 ObservationNormalizer(observation) if config.normalize_observations else None
             )
             scaler = RewardScaler(config.ppo.gamma) if config.scale_rewards else None
-            if checkpoint is not None:
-                if normalizer is not None:
+            if normalizer is not None:
+                if checkpoint is not None:
                     normalizer.load_state_dict(checkpoint["observation_normalizer"])
-                if scaler is not None:
-                    scaler.load_state_dict(checkpoint["reward_scaler"])
+                elif initial_normalizer is not None:
+                    normalizer.load_state_dict(initial_normalizer)
+            if scaler is not None and checkpoint is not None:
+                scaler.load_state_dict(checkpoint["reward_scaler"])
             collector = Collector(
                 env, actor, actor_device, observation, normalizer, scaler, games.observe
             )

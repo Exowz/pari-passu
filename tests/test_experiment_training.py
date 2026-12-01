@@ -1,6 +1,10 @@
 """Device, checkpoint and curriculum coverage for the trainer."""
 
+import hashlib
+import sys
 from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +19,8 @@ import ofrl.train as trainer
 from ofrl.agents.actor_critic import Policy
 from ofrl.env.config import EnvConfig
 from ofrl.env.openfront import make_vec_env
-from ofrl.train_config import CurriculumStage, TrainConfig, load_config
+from ofrl.queue import Event, Manifest, Status
+from ofrl.train_config import CurriculumStage, TrainConfig, apply_overrides, load_config
 
 
 @pytest.mark.slow
@@ -119,8 +124,14 @@ def test_curriculum_changes_env_and_resumes_stage(
     settings = []
 
     def observed_make_vec(
-        env: EnvConfig, workers: int, *, learner_handles_sigint: bool, engine_seed_offset: int
+        env: EnvConfig,
+        workers: int,
+        *,
+        learner_handles_sigint: bool,
+        engine_seed_offset: int,
+        engine_max_ticks: int | None,
     ) -> AsyncVectorEnv:
+        assert engine_max_ticks is None
         settings.append((env.difficulty, env.num_tribes, engine_seed_offset))
         return make_vec_env(
             env,
@@ -192,3 +203,110 @@ def test_mps_checkpoint_can_resume_without_mps(monkeypatch: pytest.MonkeyPatch) 
 def test_invalid_curricula_are_rejected(curriculum: list[dict[str, Any]]) -> None:
     with pytest.raises(ValueError, match=r"[Cc]urriculum|stage"):
         TrainConfig.model_validate({"total_steps": 128, "curriculum": curriculum})
+
+
+@pytest.mark.slow
+def test_warm_start_and_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = load_config(
+        CONFIGS / "smoke.toml", ["learner_device=cpu", "num_envs=1", "total_steps=32"]
+    )
+    source_run = trainer.train(config, tmp_path)
+    source_path = source_run / "checkpoint.pt"
+    source = torch.load(source_path, weights_only=True)
+    warm = apply_overrides(
+        config.model_dump(),
+        {
+            "init_from": str(source_path.relative_to(tmp_path)),
+            "seed": 19,
+            "env.max_ticks": None,
+            "engine_max_ticks": 40,
+        },
+    )
+    for field, value, difference in (
+        ("model.encoder", "glpe", "encoder"),
+        ("model.width", 64, "width"),
+        ("env.max_neighbors", 32, "max_neighbors"),
+        ("env.observation", "human", "observation"),
+        ("env.neighbor_order", "arbitrary", "neighbor_order"),
+    ):
+        changed = apply_overrides(warm.model_dump(), {field: value})
+        with pytest.raises(ValueError, match=f"{difference}: checkpoint="):
+            trainer.train(changed, tmp_path)
+
+    @contextmanager
+    def stop_after_setup() -> Iterator[list[bool]]:
+        yield [True]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(trainer, "_interrupt_flag", stop_after_setup)
+        initialized_run = trainer.train(warm, tmp_path)
+    assert initialized_run != source_run
+    initialized_path = initialized_run / "checkpoint.pt"
+    initialized = torch.load(initialized_path, weights_only=True)
+    assert initialized["steps"] == initialized["updates"] == initialized["stage"] == 0
+    assert initialized["optimizer"]["state"] == {}
+    assert initialized["reward_scaler"]["moments.count"].item() == 0
+    assert not torch.equal(initialized["torch_rng"], source["torch_rng"])
+    for key in ("policy", "observation_normalizer"):
+        torch.testing.assert_close(initialized[key], source[key], rtol=0, atol=0)
+    assert initialized["config"]["init_from"] == warm.init_from
+    client = mlflow.MlflowClient(tracking_uri=f"sqlite:///{tmp_path / 'mlflow.db'}")
+    tags = client.get_run(initialized_run.name).data.tags
+    assert tags["init_from"] == warm.init_from
+    assert tags["init_from_checkpoint"] == str(source_path)
+    assert tags["init_from_sha256"] == hashlib.sha256(source_path.read_bytes()).hexdigest()
+    assert tags["init_from_steps"] == "32"
+
+    source_path.unlink()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["train", "--resume", str(initialized_path)])
+    trainer.main()
+    resumed = torch.load(initialized_path, weights_only=True)
+    assert resumed["steps"] == 32
+    assert resumed["updates"] == 1
+    assert resumed["run_id"] == initialized["run_id"]
+    assert resumed["config"]["init_from"] == warm.init_from
+    assert resumed["observation_normalizer"]["moments.self.count"].item() == 64
+    assert any(
+        not torch.equal(weights, initialized["policy"][name])
+        for name, weights in resumed["policy"].items()
+    )
+
+
+def test_init_from_uses_latest_completed_run(tmp_path: Path) -> None:
+    manifest = Manifest(tmp_path)
+    manifest.runs.mkdir()
+    events: tuple[tuple[str, Status], ...] = (
+        ("first", "completed"),
+        ("second", "completed"),
+        ("third", "running"),
+    )
+    for run_id, status in events:
+        manifest.record(
+            Event("source", "hash", status, 32, run_id, "t", "t", "log", "attempt", None)
+        )
+    manifest.record(
+        Event("pending", "hash", "running", 0, "pending", "t", "t", "log", "attempt", None)
+    )
+    expected = manifest.runs / "second" / "checkpoint.pt"
+    with pytest.raises(FileNotFoundError, match="Missing init_from checkpoint"):
+        trainer._initial_checkpoint_path("source", tmp_path)
+    expected.parent.mkdir()
+    expected.touch()
+    assert trainer._initial_checkpoint_path("source", tmp_path) == expected
+    with pytest.raises(ValueError, match=r"pending.*no completed queue event"):
+        trainer._initial_checkpoint_path("pending", tmp_path)
+
+
+def test_repository_toml_loads() -> None:
+    from ofrl.evaluate import load_plan as load_evaluation
+    from ofrl.queue import load_plan as load_queue
+
+    root = CONFIGS.parent
+    for path in sorted(CONFIGS.rglob("*.toml")):
+        load_config(path)
+    for path in sorted((root / "plans").glob("*.toml")):
+        if path.stem.startswith("eval_"):
+            load_evaluation(path)
+        else:
+            load_queue(path, root)

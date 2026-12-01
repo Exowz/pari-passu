@@ -31,6 +31,15 @@ _AGENT_INDEX = 0
 EVALUATION_SEED_MIN = 2**52
 
 
+def _nuke_metrics(raw: Observation) -> tuple[int, int]:
+    incoming = raw["incomingNukes"]
+    inbound = sum(incoming[kind]["count"] for kind in ("atomBomb", "hydrogenBomb", "mirv"))
+    silo_level = max(
+        (neighbor["unitLevels"]["missileSilo"] for neighbor in raw["neighbors"]), default=0
+    )
+    return inbound, silo_level
+
+
 class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
     """A single learner playing against the headless engine's built-in bots."""
 
@@ -42,8 +51,10 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
         game_seeds: Sequence[int] | None = None,
         engine_seed_offset: int = 0,
         engine_max_ticks: int | None = None,
+        collect_nuke_metrics: bool = False,
     ) -> None:
         self.config = config
+        self._collect_nuke_metrics = collect_nuke_metrics
         self.env_index = env_index
         self._game_seeds = game_seeds
         self._engine_seed_offset = engine_seed_offset
@@ -142,14 +153,18 @@ class OpenFrontEnv(gym.Env[ObservationArrays, NDArray[np.int64]]):
         ids = tuple(raw["neighbors"][i]["id"] for i in indices)
         self._neighbor_ids = ids
         self._raw_obs = raw
-        return build_observation(
-            raw, FeatureState(config.max_neighbors, config.max_ticks, indices, config.observation)
-        ), {
+        info: dict[str, object] = {
             "neighbor_ids": ids,
             "real_neighbor_count": len(raw["neighbors"]),
             "outcome": response["gameInfo"]["outcome"][_AGENT_INDEX],
             "reward_components": UserDict(response["rewardComponents"][_AGENT_INDEX]),
         }
+        if self._collect_nuke_metrics:
+            info["inbound_nukes"], info["neighbor_silo_level"] = _nuke_metrics(raw)
+        observation = build_observation(
+            raw, FeatureState(config.max_neighbors, config.max_ticks, indices, config.observation)
+        )
+        return observation, info
 
     def step(
         self, action: NDArray[np.int64]
@@ -198,6 +213,7 @@ def make_vec_env(
     game_seeds: Sequence[Sequence[int]] | None = None,
     engine_seed_offset: int = 0,
     engine_max_ticks: int | None = None,
+    collect_nuke_metrics: bool = False,
 ) -> AsyncVectorEnv:
     """Worker i derives its base seed from SeedSequence([config.seed, i]).
 
@@ -217,6 +233,7 @@ def make_vec_env(
             game_seeds=game_seeds[i] if game_seeds is not None else None,
             engine_seed_offset=engine_seed_offset,
             engine_max_ticks=engine_max_ticks,
+            collect_nuke_metrics=collect_nuke_metrics,
         )
         for i in range(num_envs)
     ]

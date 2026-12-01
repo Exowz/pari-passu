@@ -25,6 +25,11 @@ The Parquet and CSV contain one row per checkpoint, condition and game:
 - truncated_neighbor_step_share: fraction of actions taken with more real neighbours
   than max_neighbors.
 - plan_hash: fingerprint of the evaluation settings, used to validate a resumed plan.
+- nuke_warning_steps: actions taken while at least one atom bomb, hydrogen bomb or MIRV
+  was in flight at the agent's territory.
+- max_inbound_nukes: peak simultaneous inbound count across game observations.
+- silos_built, sam_launchers_built: successful builds reported in the agent's episode stats.
+- max_neighbor_silo_level: highest missile-silo level reported for any neighbour.
 
 Plan paths and checkpoint globs are relative to the repository root.
 """
@@ -65,6 +70,13 @@ _COMPONENTS = {
     "winnerBonus": "winner_bonus",
     "potentialShaping": "potential_shaping",
 }
+_NUKE_COLUMNS = {
+    "nuke_warning_steps": pl.Int64,
+    "max_inbound_nukes": pl.Int64,
+    "silos_built": pl.Int64,
+    "sam_launchers_built": pl.Int64,
+    "max_neighbor_silo_level": pl.Int64,
+}
 _SCHEMA = {
     "checkpoint": pl.String,
     "checkpoint_sha256": pl.String,
@@ -99,6 +111,7 @@ _SCHEMA = {
     "max_real_neighbors": pl.Int64,
     "truncated_neighbor_step_share": pl.Float64,
     "plan_hash": pl.String,
+    **_NUKE_COLUMNS,
 }
 _KEY = ("checkpoint", "checkpoint_sha256", "condition", "game_index")
 
@@ -197,22 +210,35 @@ class Game:
     neighbors_total: int = 0
     neighbors_max: int = 0
     neighbors_truncated: int = 0
+    nuke_warning_steps: int = 0
+    max_inbound_nukes: int = 0
+    max_neighbor_silo_level: int = 0
     components: dict[str, float] = field(default_factory=lambda: dict.fromkeys(_COMPONENTS, 0.0))
 
     def record_step(
-        self, reward: float, components: dict[str, float], neighbors: int, slots: int
+        self,
+        reward: float,
+        components: dict[str, float],
+        neighbors: int,
+        slots: int,
+        inbound_nukes: int,
+        neighbor_silo_level: int,
     ) -> None:
         self.raw_return += reward
         self.steps += 1
         self.neighbors_total += neighbors
         self.neighbors_max = max(self.neighbors_max, neighbors)
         self.neighbors_truncated += int(neighbors > slots)
+        self.nuke_warning_steps += int(inbound_nukes > 0)
+        self.max_inbound_nukes = max(self.max_inbound_nukes, inbound_nukes)
+        self.max_neighbor_silo_level = max(self.max_neighbor_silo_level, neighbor_silo_level)
         for name in self.components:
             self.components[name] += components[name]
 
     def row(self, final: dict[str, Any], territory: float, worker: int) -> dict[str, Any]:
         stats = final["episode_stats"][worker]
         outcome = final["outcome"][worker]
+        builds = stats["successfulBuildCounts"]
         return {
             "game_index": self.index,
             "engine_seed": self.engine_seed,
@@ -229,6 +255,13 @@ class Game:
             "mean_real_neighbors": self.neighbors_total / self.steps,
             "max_real_neighbors": self.neighbors_max,
             "truncated_neighbor_step_share": self.neighbors_truncated / self.steps,
+            "nuke_warning_steps": self.nuke_warning_steps,
+            "max_inbound_nukes": max(self.max_inbound_nukes, int(final["inbound_nukes"][worker])),
+            "silos_built": builds.get("missile_silo", 0),
+            "sam_launchers_built": builds.get("sam_launcher", 0),
+            "max_neighbor_silo_level": max(
+                self.max_neighbor_silo_level, int(final["neighbor_silo_level"][worker])
+            ),
         }
 
 
@@ -251,6 +284,7 @@ def _games(
         learner_handles_sigint=True,
         game_seeds=seeds,
         engine_max_ticks=engine_max_ticks,
+        collect_nuke_metrics=True,
     )
     generators = [torch.Generator() for _ in schedules]
 
@@ -277,6 +311,8 @@ def _games(
             normalizer.eval()
         while remaining and not interrupted[0]:
             counts = info["real_neighbor_count"]
+            inbound = info["inbound_nukes"]
+            silo_levels = info["neighbor_silo_level"]
             with torch.inference_mode():
                 inputs = tensor_observation(obs)
                 if normalizer is not None:
@@ -297,6 +333,8 @@ def _games(
                     source["reward_components"][worker],
                     int(counts[worker]),
                     config.max_neighbors,
+                    int(inbound[worker]),
+                    int(silo_levels[worker]),
                 )
                 if finished[worker]:
                     territory = float(info["final_obs"][worker]["self"][0])
@@ -325,9 +363,14 @@ def _evaluate(
     frame = pl.read_parquet(parquet) if parquet.exists() else pl.DataFrame(schema=_SCHEMA)
     if "observation" not in frame.columns:
         # Existing results predate human view. Preserve column order for vstack.
-        frame = frame.with_columns(pl.lit("fair").alias("observation")).select(_SCHEMA.keys())
+        frame = frame.with_columns(pl.lit("fair").alias("observation"))
     else:
         frame = frame.with_columns(pl.col("observation").fill_null("fair"))
+    frame = frame.with_columns(
+        pl.lit(None, dtype=dtype).alias(name)
+        for name, dtype in _NUKE_COLUMNS.items()
+        if name not in frame.columns
+    ).select(_SCHEMA.keys())
     settings = plan.model_dump(
         mode="json", exclude={"checkpoints", "queue_plan", "csv", "num_envs"}
     )

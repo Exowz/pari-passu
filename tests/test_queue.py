@@ -248,3 +248,41 @@ def test_phase_c_curriculum_plan_loads() -> None:
             "Impossible",
         ]
         assert config.stage_env(0).max_neighbors == 16
+
+
+def test_override_templates_are_resolved_per_seed(tmp_path: Path) -> None:
+    root = CONFIGS.parent
+    path = tmp_path / "jobs.toml"
+    template = """
+[[jobs]]
+config = "configs/smoke.toml"
+seeds = [1, 2]
+[jobs.overrides]
+init_from = "{config_stem}_previous_seed{seed}"
+env.record_dir = "replays/{seed}"
+"""
+    path.write_text(template)
+    first, second = load_plan(path, root)
+    assert first.config.init_from == "smoke_previous_seed1"
+    assert second.config.init_from == "smoke_previous_seed2"
+    assert second.config.stage_env(0).record_dir == Path("replays/2")
+    path.write_text(template.replace("_previous_", "_other_"))
+    assert load_plan(path, root)[0].digest != first.digest
+    path.write_text(template.replace("{seed}", "{missing}"))
+    with pytest.raises(ValueError, match="Unknown template field 'missing'"):
+        load_plan(path, root)
+
+
+def test_world_plan_continues_each_phase_c_run() -> None:
+    root = CONFIGS.parent
+    jobs = load_plan(root / "plans/world_train.toml", root)
+    assert len(jobs) == 15
+    for job in jobs:
+        arm_seed = job.name.removeprefix("world_")
+        assert job.config.init_from == f"curriculum_{arm_seed}"
+        assert job.config.curriculum is None
+        assert job.config.engine_max_ticks == 15_000
+        env = job.config.stage_env(0)
+        assert env.maps == ["world"]
+        assert env.max_ticks is None
+        assert env.observation == ("fair" if "fair" in job.name else "human")
