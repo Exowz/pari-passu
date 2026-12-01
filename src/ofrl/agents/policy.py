@@ -11,7 +11,7 @@ from ofrl.agents.distributions import MaskedCategorical
 from ofrl.agents.encoders import Encoder as Encoder
 from ofrl.agents.encoders import MLPEncoder as MLPEncoder
 from ofrl.agents.encoders import _initialize, make_encoder
-from ofrl.agents.model_config import ModelConfig
+from ofrl.agents.model_config import DEFAULT_MODEL, ModelConfig
 from ofrl.env.config import ObservationMode
 from ofrl.env.features import (
     LAND_ACTION,
@@ -22,29 +22,28 @@ from ofrl.env.features import (
 )
 
 
-def _output(inputs: int, outputs: int, gain: float = 0.01) -> nn.Linear:
+def _output(inputs: int, outputs: int, model: ModelConfig, gain: float) -> nn.Linear:
     layer = nn.Linear(inputs, outputs)
-    nn.init.orthogonal_(layer.weight, gain=gain)
-    nn.init.zeros_(layer.bias)
+    _initialize((layer,), model, gain=gain)
     return layer
 
 
 class SlotTargetHead(nn.Module):
-    def __init__(self, hidden_size: int, slots: int) -> None:
+    def __init__(self, hidden_size: int, slots: int, model: ModelConfig = DEFAULT_MODEL) -> None:
         super().__init__()
-        self.logits = _output(2 * hidden_size, slots)
+        self.logits = _output(2 * hidden_size, slots, model, model.policy_gain)
 
     def forward(self, global_embedding: Tensor, kind_embedding: Tensor) -> Tensor:
         return self.logits(torch.cat((global_embedding, kind_embedding), dim=-1))
 
 
 class PointerTargetHead(nn.Module):
-    def __init__(self, hidden_size: int) -> None:
+    def __init__(self, hidden_size: int, model: ModelConfig = DEFAULT_MODEL) -> None:
         super().__init__()
         self.query = nn.Linear(2 * hidden_size, hidden_size)
         self.key = nn.Linear(hidden_size, hidden_size)
-        self.score = _output(hidden_size, 1)
-        _initialize((self.query, self.key))
+        self.score = _output(hidden_size, 1, model, model.policy_gain)
+        _initialize((self.query, self.key), model)
 
     def forward(
         self, global_embedding: Tensor, kind_embedding: Tensor, neighbors: Tensor
@@ -54,20 +53,20 @@ class PointerTargetHead(nn.Module):
 
 
 class OpenFrontPolicy(Policy):
-    def __init__(self, encoder: Encoder, slots: int) -> None:
+    def __init__(self, encoder: Encoder, slots: int, model: ModelConfig = DEFAULT_MODEL) -> None:
         super().__init__()
         hidden = encoder.hidden_size
         self.encoder = encoder
-        self.type_head = _output(hidden, NUM_ACTIONS)
-        self.value_head = _output(hidden, 1, gain=1)
+        self.type_head = _output(hidden, NUM_ACTIONS, model, model.policy_gain)
+        self.value_head = _output(hidden, 1, model, model.value_gain)
         self.kind_embedding = nn.Embedding(NUM_ACTIONS, hidden)
         if encoder.has_neighbor_embeddings:
-            self.target_head = PointerTargetHead(hidden)
+            self.target_head = PointerTargetHead(hidden, model)
             self.slot_embedding = None
         else:
-            self.target_head = SlotTargetHead(hidden, slots)
+            self.target_head = SlotTargetHead(hidden, slots, model)
             self.slot_embedding = nn.Embedding(slots, hidden)
-        self.troop_head = _output(3 * hidden, len(TROOP_FRACTIONS))
+        self.troop_head = _output(3 * hidden, len(TROOP_FRACTIONS), model, model.policy_gain)
         target_type = torch.zeros(NUM_ACTIONS, dtype=torch.bool)
         target_type[[LAND_ACTION, *SEA_ACTIONS]] = True
         self.register_buffer("target_type", target_type, persistent=False)
@@ -83,7 +82,7 @@ class OpenFrontPolicy(Policy):
             )
             model = model.model_copy(update={"width": width})
         self_features, neighbor_features = feature_sizes(observation)
-        return cls(make_encoder(model, self_features, neighbor_features, slots), slots)
+        return cls(make_encoder(model, self_features, neighbor_features, slots), slots, model)
 
     def _type(self, obs: TensorObs, embedding: Tensor) -> MaskedCategorical:
         return MaskedCategorical(self.type_head(embedding), obs["action_mask"])
@@ -188,14 +187,16 @@ class OpenFrontPolicy(Policy):
 
 
 class CartPolePolicy(Policy):
-    def __init__(self, inputs: int, actions: int, hidden: int = 64) -> None:
+    def __init__(
+        self, inputs: int, actions: int, hidden: int = 64, *, model: ModelConfig = DEFAULT_MODEL
+    ) -> None:
         super().__init__()
         self.encoder = nn.Sequential(
             nn.Linear(inputs, hidden), nn.Tanh(), nn.Linear(hidden, hidden), nn.Tanh()
         )
-        _initialize(self.encoder)
-        self.actor = _output(hidden, actions)
-        self.critic = _output(hidden, 1, gain=1)
+        _initialize(self.encoder, model)
+        self.actor = _output(hidden, actions, model, model.policy_gain)
+        self.critic = _output(hidden, 1, model, model.value_gain)
 
     def act(self, obs: TensorObs) -> tuple[Tensor, Tensor, Tensor]:
         features = self.encoder(obs["observation"])

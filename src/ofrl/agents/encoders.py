@@ -19,15 +19,39 @@ import torch
 from torch import Tensor, nn
 
 from ofrl.agents.actor_critic import TensorObs
-from ofrl.agents.model_config import ModelConfig
+from ofrl.agents.model_config import DEFAULT_MODEL, ModelConfig
 
 
-def _initialize(layers: Iterable[nn.Module]) -> None:
+def _initialize_weights(
+    weight: Tensor, bias: Tensor | None, model: ModelConfig, gain: float
+) -> None:
+    if model.init == "torch":
+        return
+    if model.init == "orthogonal":
+        nn.init.orthogonal_(weight, gain=gain)
+    else:
+        nn.init.xavier_uniform_(weight, gain=gain)
+    if bias is not None:
+        nn.init.zeros_(bias)
+
+
+def _initialize(
+    layers: Iterable[nn.Module], model: ModelConfig, *, gain: float | None = None
+) -> None:
     for module in layers:
         if isinstance(module, nn.Linear):
-            nn.init.orthogonal_(module.weight, gain=2**0.5)
-            if module.bias is not None:
-                nn.init.zeros_(module.bias)
+            _initialize_weights(
+                module.weight, module.bias, model, model.hidden_gain if gain is None else gain
+            )
+        elif isinstance(module, nn.MultiheadAttention) and (
+            model.init == "xavier"
+            or (model.init == "orthogonal" and model.hidden_gain != DEFAULT_MODEL.hidden_gain)
+        ):
+            # Preserve the legacy packed projection with the default settings.
+            assert module.in_proj_weight is not None
+            _initialize_weights(
+                module.in_proj_weight, module.in_proj_bias, model, model.hidden_gain
+            )
 
 
 class Encoder(nn.Module, ABC):
@@ -45,7 +69,13 @@ class MLPEncoder(Encoder):
     has_neighbor_embeddings = False
 
     def __init__(
-        self, self_features: int, neighbor_features: int, slots: int, hidden_size: int = 256
+        self,
+        self_features: int,
+        neighbor_features: int,
+        slots: int,
+        hidden_size: int = 256,
+        *,
+        model: ModelConfig = DEFAULT_MODEL,
     ) -> None:
         super().__init__()
         self.hidden_size = hidden_size
@@ -55,7 +85,7 @@ class MLPEncoder(Encoder):
             nn.Linear(hidden_size, hidden_size),
             nn.Tanh(),
         )
-        _initialize(self.modules())
+        _initialize(self.modules(), model)
 
     def forward(self, obs: TensorObs) -> tuple[Tensor, None]:
         neighbors = obs["neighbors"].masked_fill(~obs["neighbor_mask"].bool().unsqueeze(-1), 0)
@@ -81,13 +111,20 @@ def _mlp(inputs: int, width: int) -> nn.Sequential:
 class DeepSetsEncoder(Encoder):
     has_neighbor_embeddings = True
 
-    def __init__(self, self_features: int, neighbor_features: int, width: int) -> None:
+    def __init__(
+        self,
+        self_features: int,
+        neighbor_features: int,
+        width: int,
+        *,
+        model: ModelConfig = DEFAULT_MODEL,
+    ) -> None:
         super().__init__()
         self.hidden_size = width
         self.self_embedding = nn.Linear(self_features, width)
         self.phi = _mlp(neighbor_features + width, width)
         self.rho = _mlp(2 * width, width)
-        _initialize(self.modules())
+        _initialize(self.modules(), model)
 
     def forward(self, obs: TensorObs) -> tuple[Tensor, Tensor]:
         mask = obs["neighbor_mask"].bool()
@@ -113,7 +150,13 @@ class GLPEEncoder(Encoder):
     has_neighbor_embeddings = True
 
     def __init__(
-        self, self_features: int, neighbor_features: int, width: int, layers: int = 2
+        self,
+        self_features: int,
+        neighbor_features: int,
+        width: int,
+        layers: int = 2,
+        *,
+        model: ModelConfig = DEFAULT_MODEL,
     ) -> None:
         super().__init__()
         self.hidden_size = width
@@ -122,7 +165,7 @@ class GLPEEncoder(Encoder):
             GLPELayer(neighbor_features + width if i == 0 else width, width) for i in range(layers)
         )
         self.rho = _mlp(2 * width, width)
-        _initialize(self.modules())
+        _initialize(self.modules(), model)
 
     def forward(self, obs: TensorObs) -> tuple[Tensor, Tensor]:
         mask = obs["neighbor_mask"].bool()
@@ -144,6 +187,8 @@ class AttentionEncoder(Encoder):
         width: int,
         layers: int = 2,
         heads: int = 4,
+        *,
+        model: ModelConfig = DEFAULT_MODEL,
     ) -> None:
         super().__init__()
         self.hidden_size = width
@@ -161,8 +206,7 @@ class AttentionEncoder(Encoder):
             )
             for _ in range(layers)
         )
-        # MultiheadAttention's packed in_proj_weight and in_proj_bias keep their defaults.
-        _initialize(self.modules())
+        _initialize(self.modules(), model)
 
     def forward(self, obs: TensorObs) -> tuple[Tensor, Tensor]:
         mask = obs["neighbor_mask"].bool()
@@ -185,11 +229,17 @@ def make_encoder(
         raise ValueError("Resolve the policy width before building the encoder")
     match model_config.encoder:
         case "mlp":
-            return MLPEncoder(self_features, neighbor_features, slots, width)
+            return MLPEncoder(self_features, neighbor_features, slots, width, model=model_config)
         case "deepsets":
-            return DeepSetsEncoder(self_features, neighbor_features, width)
+            return DeepSetsEncoder(self_features, neighbor_features, width, model=model_config)
         case "glpe":
-            return GLPEEncoder(self_features, neighbor_features, width, model_config.glpe_layers)
+            return GLPEEncoder(
+                self_features,
+                neighbor_features,
+                width,
+                model_config.glpe_layers,
+                model=model_config,
+            )
         case "attention":
             return AttentionEncoder(
                 self_features,
@@ -197,4 +247,5 @@ def make_encoder(
                 width,
                 model_config.attention_layers,
                 model_config.heads,
+                model=model_config,
             )

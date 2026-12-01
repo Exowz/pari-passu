@@ -21,6 +21,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ofrl.agents.model_config import DEFAULT_MODEL, INIT_FIELDS
 from ofrl.train import _interrupt_flag
 from ofrl.train_config import TrainConfig, _override_items, load_config
 
@@ -92,6 +93,9 @@ def load_plan(path: Path, root: Path) -> list[Job]:
             for field in ("init_from", "engine_max_ticks"):
                 if resolved[field] is None:
                     del resolved[field]
+            for field in INIT_FIELDS:
+                if resolved["model"][field] == getattr(DEFAULT_MODEL, field):
+                    del resolved["model"][field]
             canonical = json.dumps(resolved, sort_keys=True)
             jobs[name] = Job(config, hashlib.sha256(canonical.encode()).hexdigest())
     return list(jobs.values())
@@ -247,28 +251,39 @@ def _launch(
         progress.win_rate,
     )
     manifest.record(event)
+    with log_path.open("ab") as log:
+        log.write(f"\n[{now}] {job.name}, starting at step {progress.steps}\n".encode())
+    extra = ["--resume", str(progress.checkpoint)] if progress.checkpoint is not None else []
+    process = launch_trainer(command, manifest.root, attempt_dir, log_path, lock_fd, extra)
+    return RunningJob(job, event, process)
+
+
+def launch_trainer(
+    command: list[str],
+    root: Path,
+    attempt_dir: Path,
+    log_path: Path,
+    lock_fd: int,
+    extra: list[str],
+) -> subprocess.Popen[bytes]:
     args = [
         *command,
         "--resolved-config",
-        str(config_path),
+        str(attempt_dir / "config.json"),
         "--run-id-file",
         str(attempt_dir / "run-id"),
+        *extra,
     ]
-    if progress.checkpoint is not None:
-        args.extend(("--resume", str(progress.checkpoint)))
     with log_path.open("ab") as log:
-        log.write(f"\n[{now}] {job.name}, starting at step {progress.steps}\n".encode())
-        log.flush()
-        process = subprocess.Popen(
+        return subprocess.Popen(
             args,
-            cwd=manifest.root,
+            cwd=root,
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,
             pass_fds=(lock_fd,),
         )
-    return RunningJob(job, event, process)
 
 
 def _finish(

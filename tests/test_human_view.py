@@ -89,5 +89,9 @@ def _evaluate_one(
 def test_repository_plan_loads(path: Path) -> None:
     if path.name.startswith("eval_"):
         assert load_evaluation_plan(path).conditions
+    elif path.stem == "tune":
+        from ofrl.tune import load_plan
+
+        assert load_plan(path).networks
     else:
         assert load_queue_plan(path, ROOT)
