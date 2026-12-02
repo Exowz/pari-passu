@@ -1,4 +1,4 @@
-"""Check that analysis code imports without fcntl, as on Windows, and that locks fail clearly."""
+"""Check that the code imports without fcntl, as on Windows, and how locks behave."""
 
 import subprocess
 import sys
@@ -33,15 +33,12 @@ def test_modules_and_scripts_import_without_fcntl() -> None:
     assert result.stdout.strip().endswith("imported")
 
 
-def test_lock_on_windows_names_the_platform(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_lock_is_skipped_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(locks.sys, "platform", "win32")
-    with (
-        (tmp_path / "x.lock").open("a") as handle,
-        pytest.raises(RuntimeError, match="macOS or Linux"),
-    ):
-        locks.lock_file(handle)
+    path = tmp_path / "x.lock"
+    with path.open("a") as first, path.open("a") as second:
+        locks.lock_file(first, blocking=False)
+        locks.lock_file(second, blocking=False)
 
 
 def test_non_blocking_lock_reports_a_held_lock(tmp_path: Path) -> None:

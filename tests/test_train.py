@@ -12,7 +12,7 @@ import polars as pl
 import pytest
 import torch
 from gymnasium.vector import AsyncVectorEnv
-from test_env import _PidOpenFrontEnv, _process_exists, _wait_until
+from test_env import _PidOpenFrontEnv, _process_exists, _wait_until, unix_only
 
 import ofrl.env.openfront as openfront
 import ofrl.train as trainer
@@ -105,6 +105,7 @@ def test_cartpole_reaches_450_with_the_trainer(tmp_path: Path) -> None:
 
 
 @pytest.mark.slow
+@unix_only
 def test_ctrl_c_checkpoints_and_closes_workers(tmp_path: Path) -> None:
     learner = tmp_path / "learner.py"
     learner.write_text(

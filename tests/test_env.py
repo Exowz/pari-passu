@@ -21,6 +21,9 @@ from ofrl.env.features import ObservationArrays
 from ofrl.env.openfront import OpenFrontEnv, make_vec_env
 from ofrl.env.random_policy import masked_random_actions
 
+# Process probes and kills (os.kill(pid, 0), os.killpg, SIGKILL) exist only on Unix.
+unix_only = pytest.mark.skipif(sys.platform == "win32", reason="uses Unix process signals")
+
 PLAINS = EnvConfig(maps=["plains"], num_tribes=4, difficulty="Easy")
 TIMEOUT = EnvConfig(maps=["plains"], num_tribes=4, difficulty="Easy", max_ticks=43)
 
@@ -198,6 +201,7 @@ def _wait_until(condition: Callable[[], bool], timeout: float = 8) -> bool:
     return True
 
 
+@unix_only
 @pytest.mark.parametrize("terminate", [False, True])
 def test_vector_close_cleans_up_nodes(terminate: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(openfront, "OpenFrontEnv", _PidOpenFrontEnv)
@@ -211,6 +215,7 @@ def test_vector_close_cleans_up_nodes(terminate: bool, monkeypatch: pytest.Monke
     assert _wait_until(lambda: not any(map(_process_exists, nodes)))
 
 
+@unix_only
 def test_worker_sigkill_closes_bridge_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(openfront, "OpenFrontEnv", _PidOpenFrontEnv)
     env = make_vec_env(PLAINS, 1)
@@ -227,6 +232,7 @@ def test_worker_sigkill_closes_bridge_stdin(monkeypatch: pytest.MonkeyPatch) -> 
         env.close(terminate=True)
 
 
+@unix_only
 def test_interrupted_learner_cleans_up_nodes(tmp_path: Path) -> None:
     # Separate session so the test can interrupt just the learner while workers
     # and their Node children remain alive long enough to verify cleanup.
