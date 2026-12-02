@@ -409,116 +409,145 @@ def _(mo):
     mo.md("""
     ## 6. Nukes and defences on the world map
 
-    `evaluation_world_c.csv`: the Phase C arms after 1M more steps on the world map,
-    500 games per arm and condition. No agent wins there. Pooled over the four world
-    conditions: how often the agent is nuked, how often it builds a silo, and how often it
-    builds a SAM launcher in the games where it gets nuked. Only the human view shows
-    incoming nukes and silos.
+    `evaluation_world_c.csv`: the Phase C arms after 1M more steps on the world map, 500
+    games per arm and condition (5 seeds x 100). No agent wins there. Only the human view
+    shows incoming nukes and silos.
+
+    The four conditions must not be pooled: for the GLPE arms, which train on shuffled
+    order, `world_medium_shuffled` repeats `world_medium` game for game, so pooling would
+    count those games twice. The figure uses `world_medium`, the setup the agents trained
+    in, and gives the share pooled over its 500 games with the counts on each bar; the
+    tables below add the mean over seeds and the other conditions.
     """)
 
 
 @app.cell
-def _(common, np, pl, plt):
-    _world = common.read_games("evaluation_world_c.csv").with_columns(
+def _(common, pl):
+    world = common.read_games("evaluation_world_c.csv").with_columns(
         (pl.col("max_inbound_nukes") > 0).alias("nuked"),
         (pl.col("silos_built") > 0).alias("built_silo"),
         (pl.col("sam_launchers_built") > 0).alias("built_sam"),
     )
-    _all = pl.concat(
+    # Which arms replay world_medium exactly under world_medium_shuffled.
+    _key = ["checkpoint_sha256", "game_index"]
+    _columns = ["peak_territory_share", "max_inbound_nukes", "sam_launchers_built", "silos_built"]
+    duplicate_shuffled = {
+        _arm: world.filter((pl.col("arm") == _arm) & (pl.col("condition") == "world_medium"))
+        .sort(_key)
+        .select(_columns)
+        .equals(
+            world.filter((pl.col("arm") == _arm) & (pl.col("condition") == "world_medium_shuffled"))
+            .sort(_key)
+            .select(_columns)
+        )
+        for _arm in sorted(world["arm"].unique().to_list())
+    }
+    world_counts = (
+        world.group_by("arm", "condition")
+        .agg(
+            pl.len().alias("games"),
+            pl.col("nuked").sum().alias("nuked_games"),
+            pl.col("built_silo").sum().alias("silo_games"),
+            pl.col("built_sam").filter(pl.col("nuked")).sum().alias("sam_after_nuke"),
+        )
+        .with_columns(
+            (pl.col("nuked_games") / pl.col("games")).alias("nuked"),
+            (pl.col("silo_games") / pl.col("games")).alias("built_silo"),
+            (pl.col("sam_after_nuke") / pl.col("nuked_games")).alias("sam_if_nuked"),
+        )
+        .sort("arm", "condition")
+    )
+    duplicate_shuffled
+    return world, world_counts
+
+
+@app.cell
+def _(world_counts):
+    # Every condition; world_medium_shuffled is a copy of world_medium for the GLPE arms.
+    world_counts
+
+
+@app.cell
+def _(common, pl, world):
+    # Mean over seeds of each seed's share in world_medium. A seed with few nuked games weighs
+    # as much as the others, so this can differ from the pooled share.
+    _medium = world.filter(pl.col("condition") == "world_medium")
+    pl.concat(
         [
-            common.seed_rates(_world, ["arm"], "nuked").with_columns(
+            common.seed_rates(_medium, ["arm"], "nuked").with_columns(
                 pl.lit("nuked").alias("metric")
             ),
-            common.seed_rates(_world, ["arm"], "built_silo").with_columns(
+            common.seed_rates(_medium, ["arm"], "built_silo").with_columns(
                 pl.lit("built_silo").alias("metric")
             ),
-            common.seed_rates(_world.filter(pl.col("nuked")), ["arm"], "built_sam").with_columns(
+            common.seed_rates(_medium.filter(pl.col("nuked")), ["arm"], "built_sam").with_columns(
                 pl.lit("sam_if_nuked").alias("metric")
             ),
         ]
-    )
-    world_defences = _all
+    ).sort("metric", "arm")
+
+
+@app.cell
+def _(common, np, pl, plt, world_counts):
+    _medium = world_counts.filter(pl.col("condition") == "world_medium")
     _arms = {
         "world_glpe_human": ("glpe", 1.0, "GLPE, human view"),
         "world_glpe_fair": ("glpe", 0.45, "GLPE, fair view"),
         "world_mlp_sorted_human": ("mlp_sorted", 1.0, "MLP sorted, human view"),
     }
     _metrics = {
-        "nuked": "Games where it is nuked",
-        "built_silo": "Games where it builds a silo",
-        "sam_if_nuked": "Nuked games where it\nbuilds a SAM launcher",
+        "nuked": ("nuked_games", "games", "Games where it is nuked"),
+        "built_silo": ("silo_games", "games", "Games where it builds a silo"),
+        "sam_if_nuked": (
+            "sam_after_nuke",
+            "nuked_games",
+            "Nuked games where it\nbuilds a SAM launcher",
+        ),
     }
     _fig, _ax = plt.subplots(figsize=(10, 4.3), constrained_layout=True)
     _x = np.arange(len(_metrics))
     _width = 0.26
     for _k, (_arm, (_network, _alpha, _label)) in enumerate(_arms.items()):
         _colour = common.NETWORK_COLOURS[_network]
-        for _i, _metric in enumerate(_metrics):
-            _row = _all.filter((pl.col("arm") == _arm) & (pl.col("metric") == _metric)).row(
-                0, named=True
-            )
+        _row = _medium.filter(pl.col("arm") == _arm).row(0, named=True)
+        for _i, (_metric, (_count, _total, _)) in enumerate(_metrics.items()):
             _xi = _x[_i] + (_k - 1) * _width
             _ax.bar(
                 _xi,
-                100 * _row["mean"],
+                100 * _row[_metric],
                 width=_width - 0.03,
                 color=_colour,
                 alpha=_alpha,
                 label=_label if _i == 0 else None,
             )
-            _ax.plot(
-                [_xi, _xi],
-                [100 * _row["ci_low"], 100 * _row["ci_high"]],
-                color=common.INK_SECONDARY,
-                linewidth=1.2,
-            )
             _ax.annotate(
-                f"{100 * _row['mean']:.0f}%",
-                (_xi, max(100 * _row["ci_high"], 100 * _row["mean"])),
+                f"{100 * _row[_metric]:.0f}%\n{_row[_count]}/{_row[_total]}",
+                (_xi, 100 * _row[_metric]),
                 xytext=(0, 3),
                 textcoords="offset points",
                 ha="center",
-                fontsize=9,
+                fontsize=8.5,
                 color=common.INK_SECONDARY,
             )
-    _ax.set_xticks(_x, list(_metrics.values()))
+    _ax.set_xticks(_x, [v[2] for v in _metrics.values()])
     _ax.grid(axis="x", visible=False)
     common.percent_axis(_ax, "y")
-    _ax.set_ylim(bottom=0)
-    _ax.set_ylabel("Share of games")
-    _ax.legend(loc="upper left")
+    _ax.set_ylim(0, 30)
+    _ax.set_ylabel("Share of games, world_medium")
+    _ax.legend(loc="upper center")
     _ax.set_title(
         "World map: GLPE with the human view is the arm that answers nukes with SAM launchers"
     )
+    _fig.text(
+        0.0,
+        -0.04,
+        "world_medium only, 500 games per arm, pooled over seeds. Mean over seeds for the SAM"
+        " share of GLPE with the human view: 18%, mostly from two seeds.",
+        fontsize=8.5,
+        color=common.INK_MUTED,
+    )
     common.save(_fig, "economics_world_nukes")
     _fig
-    return (world_defences,)
-
-
-@app.cell
-def _(world_defences):
-    world_defences.sort("metric", "arm")
-
-
-@app.cell
-def _(common, pl):
-    # The same shares pooled over every game instead of averaged over seeds; a seed with few
-    # nuked games weighs as much as the others above, so the two can differ.
-    (
-        common.read_games("evaluation_world_c.csv")
-        .group_by("arm")
-        .agg(
-            pl.len().alias("games"),
-            (pl.col("max_inbound_nukes") > 0).sum().alias("nuked_games"),
-            (pl.col("max_inbound_nukes") > 0).mean().alias("nuked"),
-            (pl.col("silos_built") > 0).mean().alias("built_silo"),
-            (pl.col("sam_launchers_built") > 0)
-            .filter(pl.col("max_inbound_nukes") > 0)
-            .mean()
-            .alias("sam_if_nuked"),
-        )
-        .sort("arm")
-    )
 
 
 if __name__ == "__main__":

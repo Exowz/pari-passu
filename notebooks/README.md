@@ -55,10 +55,12 @@ count as more effort.
   per 100 decisions (r = +0.89), troops sent per decision (r = +0.90) and, negatively, with
   defence posts (r = -0.87). Much of that comes from the gap between the strong networks and
   the two weak MLPs, and it is an association, not a causal effect.
-- **World map** (`evaluation_world_c.csv`): GLPE with the human view is nuked in 301 of its
-  2,000 games and builds a SAM launcher in 24% of those (72 games); GLPE with the fair view
-  does so in 1.7% (2 of 120) and the sorted MLP with the human view in 3.5% (5 of 144).
-  Averaged over seeds instead of pooled, the GLPE human-view rate is 19%.
+- **World map** (`evaluation_world_c.csv`, `world_medium` only): GLPE with the human view is
+  nuked in 116 of its 500 games and builds a SAM launcher in 22% of those (25 games, 22 of
+  them from seeds 1 and 2; 18% averaged over the seeds). GLPE with the fair view never does
+  (0 of 47) and the sorted MLP with the human view does in 5% (4 of 81). The four world
+  conditions are not pooled: for the GLPE arms `world_medium_shuffled` repeats
+  `world_medium` game for game.
 
 ## Replay videos
 
