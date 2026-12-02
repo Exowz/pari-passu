@@ -74,3 +74,7 @@ demos config *args:
 [positional-arguments]
 bc config *args:
     shift; uv run python -m ofrl.bc {{quote(config)}} "$@"
+
+# Summarise evaluation games into final tables
+summary:
+    uv run python scripts/summarise_evaluation.py
