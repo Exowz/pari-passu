@@ -42,8 +42,8 @@ extend-exclude = ["vendor"]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.basedpyright]
-include = ["src", "tests", "scripts"]
-extraPaths = ["scripts"]
+include = ["src", "tests", "scripts", "notebooks"]
+extraPaths = ["scripts", "notebooks"]
 typeCheckingMode = "standard"
 pythonVersion = "3.12"
 
@@ -53,3 +53,7 @@ addopts = "-q"
 markers = ["slow: plays a full game or searches for a late-game state"]
 # MLflow's own SQLAlchemy store, not our code
 filterwarnings = ["ignore:The ``noload`` loader strategy is deprecated:DeprecationWarning:mlflow"]
+
+[tool.ruff.lint.per-file-ignores]
+# marimo shows the last expression of a cell, so a bare name at the end of a cell is output.
+"notebooks/*.py" = ["B018"]
