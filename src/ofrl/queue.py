@@ -1,7 +1,6 @@
 """Run and resume a local experiment plan. Paths in plans are repository-relative."""
 
 import argparse
-import fcntl
 import hashlib
 import json
 import os
@@ -22,6 +21,7 @@ from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field
 
 from ofrl.agents.model_config import DEFAULT_MODEL, INIT_FIELDS
+from ofrl.locks import lock_file
 from ofrl.train import _interrupt_flag
 from ofrl.train_config import TrainConfig, _override_items, load_config
 
@@ -337,7 +337,7 @@ def print_status(jobs: list[Job], root: Path) -> None:
     if lock_path.exists():
         with lock_path.open("r") as lock:
             try:
-                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                lock_file(lock, shared=True, blocking=False)
             except BlockingIOError:
                 running = True
     manifest = Manifest(root)
@@ -370,7 +370,7 @@ def run_queue(
     command = command or [sys.executable, "-m", "ofrl.train"]
     with (runs / ".queue.lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_file(lock, blocking=False)
         except BlockingIOError as exc:
             raise ValueError("A queue or one of its trainers is already running") from exc
         manifest = Manifest(root, repair=True)

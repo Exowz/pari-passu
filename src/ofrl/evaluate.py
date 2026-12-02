@@ -39,7 +39,6 @@ Plan paths and checkpoint globs are relative to the repository root.
 """
 
 import argparse
-import fcntl
 import hashlib
 import io
 import json
@@ -61,6 +60,7 @@ from ofrl.agents.policy import OpenFrontPolicy
 from ofrl.agents.ppo import tensor_observation
 from ofrl.env.config import EnvConfig, SelfPlayConfig
 from ofrl.env.openfront import EVALUATION_SEED_MIN, make_vec_env
+from ofrl.locks import lock_file
 from ofrl.queue import Manifest
 from ofrl.queue import load_plan as load_queue_plan
 from ofrl.train import _initial_checkpoint_path, _interrupt_flag, make_policy
@@ -552,7 +552,7 @@ def evaluate(plan: EvaluationPlan, root: Path, name: str) -> Path:
     parquet.parent.mkdir(parents=True, exist_ok=True)
     with parquet.with_suffix(".lock").open("a") as lock, _interrupt_flag() as interrupted:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_file(lock, blocking=False)
         except BlockingIOError as exc:
             raise ValueError(f"Evaluation plan {name!r} is already running") from exc
         frame = _evaluate(plan, root, parquet, interrupted)

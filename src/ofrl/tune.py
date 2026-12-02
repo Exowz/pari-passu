@@ -15,7 +15,6 @@ heads. All trials use the matched parameter budget.
 
 import argparse
 import csv
-import fcntl
 import io
 import json
 import signal
@@ -36,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ofrl.agents.model_config import DEFAULT_MODEL, INIT_FIELDS, EncoderKind
 from ofrl.agents.ppo import PPOConfig
+from ofrl.locks import lock_file
 from ofrl.queue import _SAFE_NAME, launch_trainer
 from ofrl.train import _interrupt_flag
 from ofrl.train_config import TrainConfig, _override_items, apply_overrides, load_config
@@ -457,7 +457,7 @@ def run_search(plan: TunePlan, root: Path, jobs: int, *, command: list[str] | No
     command = command or [sys.executable, "-m", "ofrl.train"]
     with storage.with_suffix(storage.suffix + ".lock").open("a") as lock:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock_file(lock, blocking=False)
         except BlockingIOError as exc:
             raise ValueError("This tuning storage already has an active search or trainer") from exc
         searches = _open_studies(plan, root)
