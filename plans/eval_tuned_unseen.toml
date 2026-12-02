@@ -1,0 +1,22 @@
+# Tuned Phase A and the ablations on the two unseen real maps of plans/eval_phase_b.toml.
+queue_plan = ["plans/phase_a_tuned.toml", "plans/phase_d_ablations.toml"]
+csv = "results/eval_tuned_unseen.csv"
+checkpoints = ["runs/*/checkpoint.pt"]
+base_seed = 317
+games = 200
+num_envs = 16
+max_ticks = 6_000
+action_selection = "sample"
+
+# Real maps are much slower, so use 20 paired games per unseen map.
+[[conditions]]
+name = "unseen_pangaea"
+games = 20
+[conditions.overrides]
+maps = ["pangaea"]
+
+[[conditions]]
+name = "unseen_oceania"
+games = 20
+[conditions.overrides]
+maps = ["oceania"]

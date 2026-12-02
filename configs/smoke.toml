@@ -1,0 +1,15 @@
+run_name = "smoke"
+num_envs = 2
+total_steps = 128
+hidden_size = 32
+checkpoint_every = 1
+
+[env]
+maps = ["plains"]
+num_tribes = 4
+difficulty = "Easy"
+max_ticks = 100
+
+[ppo]
+rollout_steps = 32
+minibatches = 4

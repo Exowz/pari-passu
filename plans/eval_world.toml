@@ -1,0 +1,24 @@
+# The Phase A agents on the world map, the default map of online games, without retraining.
+# 4 nations and 11 tribes at Medium, as in training, in each network's own neighbour order and
+# shuffled. Wins are expected near zero on a map this size, so the comparison is on peak
+# territory and survival. The tick cap is a plan fallback, so the tick-progress feature stays as
+# in training; 15,000 ticks lets games reach the stage where nations build silos.
+queue_plan = ["plans/phase_a.toml"]
+checkpoints = ["runs/*/checkpoint.pt"]
+csv = "results/evaluation_world.csv"
+base_seed = 317
+games = 100
+num_envs = 16
+max_ticks = 15_000
+action_selection = "sample"
+
+[[conditions]]
+name = "world"
+[conditions.overrides]
+maps = ["world"]
+
+[[conditions]]
+name = "world_shuffled"
+[conditions.overrides]
+maps = ["world"]
+neighbor_order = "shuffled"

@@ -1,0 +1,29 @@
+# Phase C evaluation: every curriculum run's final checkpoint against each nation level.
+queue_plan = ["plans/phase_c_train.toml"]
+checkpoints = ["runs/*/checkpoint.pt"]
+csv = "results/evaluation_phase_c.csv"
+base_seed = 317
+games = 200
+num_envs = 16
+max_ticks = 6_000
+action_selection = "sample"
+
+[[conditions]]
+name = "easy"
+[conditions.overrides]
+difficulty = "Easy"
+
+[[conditions]]
+name = "medium"
+[conditions.overrides]
+difficulty = "Medium"
+
+[[conditions]]
+name = "hard"
+[conditions.overrides]
+difficulty = "Hard"
+
+[[conditions]]
+name = "impossible"
+[conditions.overrides]
+difficulty = "Impossible"

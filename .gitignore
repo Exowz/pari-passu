@@ -7,6 +7,8 @@ runs/
 mlruns/
 mlflow.db
 *.pt
+!results/agents/*.pt
 *.pth
 .DS_Store
 .env*
+replays/

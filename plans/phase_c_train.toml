@@ -1,0 +1,244 @@
+# Phase C: curriculum from Easy to Impossible nations on big_plains, 5M steps per run.
+# GLPE (16 slots) with the human view, the sorted MLP with the human view, and GLPE with the
+# fair view as the control that isolates what the human view adds. A run moves up a level once
+# its last 500 games at the current level reach the win rate in promote_at. Seed-major.
+
+[[jobs]]
+config = "configs/human/glpe.toml"
+seeds = [0]
+name = "curriculum_glpe_human_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/human/mlp_sorted.toml"
+seeds = [0]
+name = "curriculum_mlp_sorted_human_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/glpe.toml"
+seeds = [0]
+name = "curriculum_glpe_fair_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/human/glpe.toml"
+seeds = [1]
+name = "curriculum_glpe_human_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/human/mlp_sorted.toml"
+seeds = [1]
+name = "curriculum_mlp_sorted_human_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/glpe.toml"
+seeds = [1]
+name = "curriculum_glpe_fair_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/human/glpe.toml"
+seeds = [2]
+name = "curriculum_glpe_human_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/human/mlp_sorted.toml"
+seeds = [2]
+name = "curriculum_mlp_sorted_human_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/glpe.toml"
+seeds = [2]
+name = "curriculum_glpe_fair_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/human/glpe.toml"
+seeds = [3]
+name = "curriculum_glpe_human_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/human/mlp_sorted.toml"
+seeds = [3]
+name = "curriculum_mlp_sorted_human_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/glpe.toml"
+seeds = [3]
+name = "curriculum_glpe_fair_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/human/glpe.toml"
+seeds = [4]
+name = "curriculum_glpe_human_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/human/mlp_sorted.toml"
+seeds = [4]
+name = "curriculum_mlp_sorted_human_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]
+
+[[jobs]]
+config = "configs/glpe.toml"
+seeds = [4]
+name = "curriculum_glpe_fair_seed{seed}"
+[jobs.overrides]
+total_steps = 5_000_000
+snapshot_every_steps = 500_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Easy", num_nations = 4, num_tribes = 11 }
+curriculum = [
+  { difficulty = "Easy", promote_at = 0.5 },
+  { difficulty = "Medium", promote_at = 0.3 },
+  { difficulty = "Hard", promote_at = 0.25 },
+  { difficulty = "Impossible" },
+]

@@ -1,0 +1,23 @@
+[[jobs]]
+config = "configs/tuned/glpe.toml"
+seeds = [0, 1, 2, 3, 4]
+name = "bc_glpe_seed{seed}"
+
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+init_from = "runs/bc/glpe"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/tuned/mlp_sorted.toml"
+seeds = [0, 1, 2, 3, 4]
+name = "bc_mlp_sorted_seed{seed}"
+
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "cpu"
+init_from = "runs/bc/mlp_sorted"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }

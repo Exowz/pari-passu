@@ -1,0 +1,13 @@
+env = "cartpole"
+run_name = "cartpole"
+num_envs = 8
+hidden_size = 64
+total_steps = 149_504
+
+[ppo]
+rollout_steps = 128
+epochs = 10
+learning_rate = 0.001
+linear_decay = false
+gamma = 0.99
+entropy_coef = 0.0

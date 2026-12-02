@@ -1,0 +1,185 @@
+# World map: each Phase C agent continues for 1M steps on `world`, the default map of online games,
+# with 4 nations and 11 tribes at Medium. On big_plains nations never build silos, SAMs or warships,
+# so this is where the human view's nuke, silo and navy features can matter. Games are capped at
+# 15,000 ticks in the engine only, so the tick-progress feature stays as in Phase C. Each run starts
+# from the Phase C run with the same arm and seed. Seed-major.
+
+[[jobs]]
+config = "configs/human/glpe.toml"
+seeds = [0]
+name = "world_glpe_human_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_glpe_human_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/human/mlp_sorted.toml"
+seeds = [0]
+name = "world_mlp_sorted_human_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_mlp_sorted_human_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/glpe.toml"
+seeds = [0]
+name = "world_glpe_fair_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_glpe_fair_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/human/glpe.toml"
+seeds = [1]
+name = "world_glpe_human_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_glpe_human_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/human/mlp_sorted.toml"
+seeds = [1]
+name = "world_mlp_sorted_human_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_mlp_sorted_human_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/glpe.toml"
+seeds = [1]
+name = "world_glpe_fair_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_glpe_fair_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/human/glpe.toml"
+seeds = [2]
+name = "world_glpe_human_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_glpe_human_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/human/mlp_sorted.toml"
+seeds = [2]
+name = "world_mlp_sorted_human_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_mlp_sorted_human_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/glpe.toml"
+seeds = [2]
+name = "world_glpe_fair_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_glpe_fair_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/human/glpe.toml"
+seeds = [3]
+name = "world_glpe_human_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_glpe_human_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/human/mlp_sorted.toml"
+seeds = [3]
+name = "world_mlp_sorted_human_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_mlp_sorted_human_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/glpe.toml"
+seeds = [3]
+name = "world_glpe_fair_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_glpe_fair_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/human/glpe.toml"
+seeds = [4]
+name = "world_glpe_human_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_glpe_human_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/human/mlp_sorted.toml"
+seeds = [4]
+name = "world_mlp_sorted_human_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_mlp_sorted_human_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }
+
+[[jobs]]
+config = "configs/glpe.toml"
+seeds = [4]
+name = "world_glpe_fair_seed{seed}"
+[jobs.overrides]
+init_from = "curriculum_glpe_fair_seed{seed}"
+total_steps = 1_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+engine_max_ticks = 15_000
+env = { maps = ["world"], difficulty = "Medium", num_nations = 4, num_tribes = 11 }

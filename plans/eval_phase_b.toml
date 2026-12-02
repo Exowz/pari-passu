@@ -1,0 +1,54 @@
+# Queue scope selects only completed Phase A and Phase B training runs from the local manifest.
+queue_plan = ["plans/phase_a.toml", "plans/phase_b_train.toml"]
+checkpoints = ["runs/*/checkpoint.pt"]
+csv = "results/evaluation_results.csv"
+base_seed = 317
+games = 200
+num_envs = 16
+max_ticks = 6_000
+action_selection = "sample"
+
+[[conditions]]
+name = "train"
+
+[[conditions]]
+name = "shuffled"
+[conditions.overrides]
+neighbor_order = "shuffled"
+
+[[conditions]]
+name = "hard"
+[conditions.overrides]
+difficulty = "Hard"
+
+# Real maps are much slower, so use 20 paired games per unseen map.
+[[conditions]]
+name = "unseen_pangaea"
+games = 20
+[conditions.overrides]
+maps = ["pangaea"]
+
+[[conditions]]
+name = "unseen_oceania"
+games = 20
+[conditions.overrides]
+maps = ["oceania"]
+
+[[conditions]]
+name = "more_neighbors"
+set_encoders_only = true
+[conditions.overrides]
+max_neighbors = 128
+
+# More opponents than the 16 fair-view slots: 4 nations and 40 tribes.
+[[conditions]]
+name = "crowded"
+[conditions.overrides]
+num_tribes = 40
+
+[[conditions]]
+name = "crowded_more_neighbors"
+set_encoders_only = true
+[conditions.overrides]
+num_tribes = 40
+max_neighbors = 128

@@ -1,0 +1,10 @@
+run_name = "baseline_mlp_sorted"
+total_steps = 10_000_000
+
+[env]
+maps = ["big_plains"]
+num_nations = 4
+num_tribes = 11
+difficulty = "Easy"
+neighbor_order = "shuffled"
+max_neighbors = 16
