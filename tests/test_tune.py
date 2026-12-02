@@ -15,6 +15,7 @@ import polars as pl
 import pytest
 import torch
 from optuna.trial import TrialState
+from test_env import runs_unix_only
 from torch import nn
 
 from ofrl import tune
@@ -193,6 +194,7 @@ def make_plan(*names: str, **values: Any) -> tune.TunePlan:
     )
 
 
+@runs_unix_only
 def test_scheduler_resume_prune_fail_and_export(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -256,6 +258,7 @@ def test_scheduler_resume_prune_fail_and_export(
     )
 
 
+@runs_unix_only
 def test_interrupt_stops_all_trainers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     plan = make_plan("left", "right", trials=1)
     fake = tmp_path / "fake.py"
@@ -301,6 +304,7 @@ def test_read_table_tolerates_a_file_being_replaced(tmp_path: Path) -> None:
     assert tune._read_table(tmp_path / "missing.parquet", ["steps"]) is None
 
 
+@runs_unix_only
 @pytest.mark.slow
 def test_short_real_trial(tmp_path: Path) -> None:
     plan = make_plan(

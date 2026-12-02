@@ -41,6 +41,7 @@ def test_lock_is_skipped_on_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         locks.lock_file(second, blocking=False)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="locks are skipped on Windows")
 def test_non_blocking_lock_reports_a_held_lock(tmp_path: Path) -> None:
     path = tmp_path / "x.lock"
     with path.open("a") as first, path.open("a") as second:
