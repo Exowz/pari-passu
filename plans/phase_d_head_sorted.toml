@@ -1,0 +1,17 @@
+# Clean GLPE side of the target-head ablation. Tuned GLPE trains on shuffled
+# neighbours, where a numbered slot never means the same neighbour twice, so
+# plans/phase_d_ablations.toml's GLPE slot-head arm mixes the head with the
+# order. Here the slot head trains on sorted order, the order the slot head
+# was designed for. GLPE with its pointer head is order-free, so tuned_glpe
+# stays the comparison. Run with: just queue plan=plans/phase_d_head_sorted.toml --jobs 3
+
+[[jobs]]
+config = "configs/tuned/glpe.toml"
+seeds = [0, 1, 2, 3, 4]
+name = "ablation_glpe_slot_sorted_seed{seed}"
+[jobs.overrides]
+total_steps = 2_000_000
+snapshot_every_steps = 250_000
+learner_device = "mps"
+env = { maps = ["big_plains"], difficulty = "Medium", num_nations = 4, num_tribes = 11, neighbor_order = "sorted" }
+model = { target_head = "slot" }
