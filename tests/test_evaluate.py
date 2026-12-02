@@ -27,6 +27,7 @@ from ofrl.evaluate import (
     _checkpoint_paths,
     _evaluation_env,
     engine_seed,
+    fixed_slots,
     load_plan,
 )
 from ofrl.queue import Event, Manifest
@@ -392,3 +393,17 @@ def test_world_c_plan_loads() -> None:
         "world_online",
     ]
     assert all("max_ticks" not in condition.overrides for condition in plan.conditions)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        (["model.encoder=mlp"], True),
+        (["model.encoder=mlp", "model.target_head=pointer"], True),
+        (["model.encoder=glpe"], False),
+        (["model.encoder=glpe", "model.target_head=slot"], True),
+    ],
+)
+def test_fixed_slots_covers_slot_heads(overrides: list[str], expected: bool) -> None:
+    config = load_config(CONFIGS / "smoke.toml", ["learner_device=cpu", *overrides])
+    assert fixed_slots(config) is expected

@@ -182,6 +182,14 @@ def engine_seed(base_seed: int, game_index: int) -> int:
     return EVALUATION_SEED_MIN + (value % EVALUATION_SEED_MIN)
 
 
+def fixed_slots(config: TrainConfig) -> bool:
+    """Whether the policy has one unit per neighbour slot, so max_neighbors cannot change.
+
+    MLP inputs and slot target heads are both sized to the training max_neighbors.
+    """
+    return config.model.encoder == "mlp" or config.model.resolved_target_head == "slot"
+
+
 def _checkpoint_paths(plan: EvaluationPlan, root: Path) -> list[Path]:
     allowed: set[Path] | None = None
     if plan.queue_plan is not None:
@@ -461,8 +469,11 @@ def _evaluate(
                 break
             if condition.run_names is not None and config.run_name not in condition.run_names:
                 continue
-            if condition.set_encoders_only and encoder == "mlp":
-                print(f"Skipping {config.run_name} / {condition.name}: requires a set encoder")
+            if condition.set_encoders_only and fixed_slots(config):
+                print(
+                    f"Skipping {config.run_name} / {condition.name}: "
+                    "requires a set encoder with a pointer head"
+                )
                 continue
             indices = [
                 index
@@ -490,8 +501,8 @@ def _evaluate(
             if env.observation != config.env.observation:
                 raise ValueError(f"{condition.name} changes the checkpoint's observation mode")
             engine_max_ticks = env.max_ticks if env.max_ticks is not None else plan.max_ticks
-            if encoder == "mlp" and env.max_neighbors != config.env.max_neighbors:
-                raise ValueError(f"{condition.name} changes the MLP's fixed max_neighbors")
+            if fixed_slots(config) and env.max_neighbors != config.env.max_neighbors:
+                raise ValueError(f"{condition.name} changes the policy's fixed max_neighbors")
             metadata = {
                 "checkpoint": identity[0],
                 "checkpoint_sha256": identity[1],
