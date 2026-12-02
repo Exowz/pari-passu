@@ -1,3 +1,4 @@
+# ruff: noqa: B018
 # pyright: reportUnusedExpression=false
 # marimo shows the last expression of a cell, so a bare name there is the cell's output.
 
