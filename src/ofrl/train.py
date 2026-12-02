@@ -1,7 +1,6 @@
 """Train a policy locally and record update and episode data."""
 
 import argparse
-import fcntl
 import hashlib
 import os
 import random
@@ -26,6 +25,7 @@ from ofrl.agents.policy import CartPolePolicy, OpenFrontPolicy, parameter_count
 from ofrl.agents.ppo import Collector, ppo_update, tensor_observation
 from ofrl.env.features import NUM_ACTIONS
 from ofrl.env.openfront import EVALUATION_SEED_MIN, make_vec_env
+from ofrl.locks import lock_file
 from ofrl.train_config import CurriculumStage, TrainConfig, apply_overrides, load_config
 
 
@@ -258,7 +258,7 @@ def _start_run(root: Path, run_id: str | None, name: str) -> Iterator[Any]:
     lock_path = root / "runs" / ".mlflow.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     with lock_path.open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock_file(lock)
         mlflow.set_tracking_uri(f"sqlite:///{root / 'mlflow.db'}")
         mlflow.set_experiment("pari-passu")
         if run_id is not None:

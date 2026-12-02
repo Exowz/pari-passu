@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_env import _process_exists, _wait_until
+from test_env import _process_exists, _wait_until, unix_only
 from test_train import CONFIGS
 
 from ofrl.queue import Manifest, load_plan, print_status, run_queue
@@ -131,6 +131,7 @@ def test_failure_is_recorded_and_other_jobs_continue(
     assert Manifest(tmp_path).latest["smoke-0"].status == "completed"
 
 
+@unix_only
 def test_parallel_jobs_and_ctrl_c(tmp_path: Path, fake_plan: tuple[Path, list[str]]) -> None:
     plan, command = fake_plan
     hold = tmp_path / "hold"
