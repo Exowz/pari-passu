@@ -10,6 +10,7 @@ import numpy as np
 import polars as pl
 import pytest
 from gymnasium.vector import AutoresetMode, SyncVectorEnv
+from test_env import runs_unix_only
 from test_train import CONFIGS
 
 import ofrl.evaluate as evaluator
@@ -36,6 +37,7 @@ from ofrl.train_config import load_config
 ROOT = CONFIGS.parent
 
 
+@runs_unix_only
 @pytest.mark.slow
 def test_evaluator_cli_paired_seeds_greedy_and_resume(
     tmp_path: Path,

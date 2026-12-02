@@ -23,6 +23,11 @@ from ofrl.env.random_policy import masked_random_actions
 
 # Process probes and kills (os.kill(pid, 0), os.killpg, SIGKILL) exist only on Unix.
 unix_only = pytest.mark.skipif(sys.platform == "win32", reason="uses Unix process signals")
+# Queues pass their lock to children with pass_fds, which Windows lacks, and tuning and
+# evaluation runs are supported on macOS and Linux only.
+runs_unix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="queue, tuning and evaluation runs need macOS or Linux"
+)
 
 PLAINS = EnvConfig(maps=["plains"], num_tribes=4, difficulty="Easy")
 TIMEOUT = EnvConfig(maps=["plains"], num_tribes=4, difficulty="Easy", max_ticks=43)
@@ -185,6 +190,20 @@ class _PidOpenFrontEnv(OpenFrontEnv):
 
 
 def _process_exists(pid: int) -> bool:
+    if sys.platform == "win32":
+        # os.kill(pid, 0) would terminate the process on Windows, so ask the kernel instead.
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            kernel32.GetExitCodeProcess(handle, ctypes.byref(code))
+            return code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:

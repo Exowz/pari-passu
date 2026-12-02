@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from test_env import _process_exists, _wait_until, unix_only
+from test_env import _process_exists, _wait_until, runs_unix_only, unix_only
 from test_train import CONFIGS
 
 from ofrl.queue import Manifest, load_plan, print_status, run_queue
@@ -83,6 +83,7 @@ learner_device = "cpu"
     return plan, [sys.executable, str(trainer)]
 
 
+@runs_unix_only
 def test_queue_skips_completed_and_resumes_interrupted(
     tmp_path: Path, fake_plan: tuple[Path, list[str]], capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -110,6 +111,7 @@ def test_queue_skips_completed_and_resumes_interrupted(
         run_queue(load_plan(plan, tmp_path), tmp_path, 1, command=command)
 
 
+@runs_unix_only
 def test_failure_is_recorded_and_other_jobs_continue(
     tmp_path: Path, fake_plan: tuple[Path, list[str]]
 ) -> None:
@@ -180,6 +182,7 @@ raise SystemExit(run_queue(load_plan(plan, root), root, 2, command=sys.argv[2:])
     assert (tmp_path / "runs/smoke-1/resumed").read_text() == "64"
 
 
+@runs_unix_only
 def test_queue_recovers_a_manifest_left_running(
     tmp_path: Path, fake_plan: tuple[Path, list[str]]
 ) -> None:
