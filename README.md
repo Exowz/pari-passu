@@ -149,7 +149,7 @@ h = Σ_{k=1}^{16} W_k · x_(k)          x_(k) ∈ ℝ^11, the neighbour in slot 
 h = ρ( [ mean_{j ∈ N} φ([x_j; s]) ; s ] )
 ```
 
-**GLPE**: a local part with shared weights plus a pooled summary of the group, stacked in layers (same inputs `[x_j; s]`):
+**GLPE**, from our teacher's paper (Xu et al., [*Centralized Permutation Equivariant Policy for Cooperative Multi-Agent Reinforcement Learning*](https://arxiv.org/abs/2508.11706)): a local part with shared weights plus a pooled summary of the group, stacked in layers (same inputs `[x_j; s]`):
 
 ```
 f(x)_i = v(x_i) + tanh( v_pool( mean_{j ∈ N} x_j ) )
@@ -375,6 +375,8 @@ MSc Data & AI · Albert School × Mines Paris - PSL · 2026
 ## Credits and licence
 
 The game engine is [OpenFront](https://github.com/openfrontio/OpenFrontIO) through the [openfront-rl](https://github.com/josh-freeman/openfront-rl) harness, included as a submodule. Both are AGPL-3.0, and so is this repository.
+
+The GLPE layer follows Xu et al., *Centralized Permutation Equivariant Policy for Cooperative Multi-Agent Reinforcement Learning*, [arXiv:2508.11706](https://arxiv.org/abs/2508.11706).
 
 ---
 
